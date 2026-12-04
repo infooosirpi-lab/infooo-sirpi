@@ -309,9 +309,19 @@ export interface WorldStateSnapshot {
 
 export type MultiplayerMode = "walk" | "aerial";
 
-export type MultiplayerAnim = "idle" | "walk" | "run" | "jump" | "ride" | "sit" | "wave";
+export type MultiplayerAnim = "idle" | "walk" | "run" | "jump" | "ride" | "sit" | "wave" | "swim" | "sail";
 
 export type MultiplayerEmoteKind = "wave" | "jump" | "cheer";
+
+export interface MultiplayerShipState {
+  shipId: string;
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  rudder: number;
+  captainId: string | null;
+}
 
 export interface MultiplayerAppearance {
   skin: string;
@@ -356,6 +366,32 @@ export interface MultiplayerSocketAttachment extends MultiplayerPlayerState {
   lastSeenAt: number;
 }
 
+export interface MultiplayerChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  targetId?: string | null;
+  targetName?: string | null;
+  ts: number;
+}
+
+export interface MultiplayerSportEvent {
+  venueId: string;
+  kind: "football_kick" | "football_goal" | "cricket_hit";
+  x?: number;
+  z?: number;
+  vx?: number;
+  vy?: number;
+  vz?: number;
+  homeScore?: number;
+  awayScore?: number;
+  runs?: number;
+  wickets?: number;
+  balls?: number;
+  label?: string;
+}
+
 export type MultiplayerClientMessage =
   | ({
       t: "hello";
@@ -373,7 +409,26 @@ export type MultiplayerClientMessage =
   | {
       t: "emote";
       kind: MultiplayerEmoteKind;
-    };
+    }
+  | {
+      t: "ship";
+      shipId: string;
+      x: number;
+      z: number;
+      yaw: number;
+      speed: number;
+      rudder: number;
+      active: boolean;
+    }
+  | {
+      t: "chat";
+      text: string;
+      targetId?: string | null;
+      targetName?: string | null;
+    }
+  | ({
+      t: "sport";
+    } & MultiplayerSportEvent);
 
 export type MultiplayerServerMessage =
   | {
@@ -381,6 +436,8 @@ export type MultiplayerServerMessage =
       selfId: string;
       onlineCount: number;
       players: MultiplayerPlayerState[];
+      ships?: MultiplayerShipState[];
+      recentChat?: MultiplayerChatMessage[];
     }
   | {
       type: "mp_join";
@@ -401,6 +458,19 @@ export type MultiplayerServerMessage =
       type: "mp_emote";
       id: string;
       kind: MultiplayerEmoteKind;
+    }
+  | {
+      type: "mp_ship";
+      ship: MultiplayerShipState;
+    }
+  | {
+      type: "mp_chat";
+      chat: MultiplayerChatMessage;
+    }
+  | {
+      type: "mp_sport";
+      senderId: string;
+      event: MultiplayerSportEvent;
     }
   | {
       type: "mp_leave";

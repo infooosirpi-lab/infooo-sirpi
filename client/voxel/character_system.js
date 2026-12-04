@@ -1023,7 +1023,9 @@ export function buildCharacterAvatarRig(appearance, options = {}) {
   let currentSig = "";
   let fpMode = false;
   let gaitPhase = 0;
+  let swimPhase = 0;
   let smoothBodyLift = 0;
+  let smoothBodyRx = 0;
   let smoothTorsoRx = 0;
   let smoothLeftLegRx = 0;
   let smoothRightLegRx = 0;
@@ -1141,19 +1143,25 @@ export function buildCharacterAvatarRig(appearance, options = {}) {
     }
 
     const isSeated = anim === "sit" || anim === "ride";
-    const isJumping = !isSeated && (anim === "jump" || jumpY > 0.03);
+    const isSailing = anim === "sail";
+    const isSwimming = anim === "swim";
+    const isJumping = !isSeated && !isSailing && !isSwimming && (anim === "jump" || jumpY > 0.03);
     const isWaving = waveTimer > 0 || anim === "wave";
-    const effSpeed = isSeated
-      ? 0
-      : Math.max(0, Number(speed) || (anim === "run" ? 8.2 : anim === "walk" ? 4.6 : 0));
+    const effSpeed =
+      isSeated || isSailing
+        ? 0
+        : Math.max(0, Number(speed) || (anim === "run" ? 8.2 : anim === "walk" ? 4.6 : 0));
     const moveFactor = Math.min(1.35, effSpeed / 5.4);
-    const isSprinting = !isSeated && (anim === "run" || effSpeed > 6.4);
+    const isSprinting = !isSeated && !isSailing && !isSwimming && (anim === "run" || effSpeed > 6.4);
 
-    if (moveFactor > 0.04 && !isJumping) {
+    if (isSwimming) {
+      swimPhase += safeDt * (effSpeed > 0.3 ? 5.6 + effSpeed * 0.72 : 3.4);
+    } else if (moveFactor > 0.04 && !isJumping) {
       gaitPhase += safeDt * (6.8 + effSpeed * 0.85);
     }
 
     let goalBodyLift = 0;
+    let goalBodyRx = 0;
     let goalTorsoRx = 0;
     let goalLLegRx = 0;
     let goalRLegRx = 0;
@@ -1172,6 +1180,58 @@ export function buildCharacterAvatarRig(appearance, options = {}) {
       goalRArmRx = -0.42;
       goalLArmRz = 0.06;
       goalRArmRz = -0.06;
+    } else if (isSailing) {
+      // Hands forward gripping the helm wheel / tiller, balanced sea-legs stance
+      const sway = Math.sin(t * 2.1) * 0.03;
+      goalBodyLift = 0;
+      goalTorsoRx = 0.06;
+      goalLLegRx = -0.14;
+      goalRLegRx = 0.14;
+      goalLArmRx = fpMode ? -0.82 : -0.96;
+      goalRArmRx = fpMode ? -0.82 : -0.96;
+      goalLArmRz = -0.16 + sway;
+      goalRArmRz = 0.16 + sway;
+    } else if (isSwimming) {
+      const swimMove = Math.min(1, effSpeed / 3.4);
+      const stroke = Math.sin(swimPhase);
+      const strokeCos = Math.cos(swimPhase);
+      if (fpMode) {
+        // Clean peripheral breaststroke/freestyle arm strokes in first-person water view
+        goalBodyRx = 0;
+        goalBodyLift = Math.sin(t * 2.6) * 0.015;
+        const reach = swimMove > 0.1 ? -1.45 - stroke * 0.42 * swimMove : -0.92 - stroke * 0.16;
+        goalLArmRx = reach;
+        goalRArmRx = swimMove > 0.1 ? -1.45 + stroke * 0.42 * swimMove : -0.92 + stroke * 0.16;
+        goalLArmRz = 0.28 + Math.max(0, strokeCos) * 0.34 * Math.max(0.35, swimMove);
+        goalRArmRz = -0.28 - Math.max(0, -strokeCos) * 0.34 * Math.max(0.35, swimMove);
+        goalLLegRx = stroke * 0.45;
+        goalRLegRx = -stroke * 0.45;
+      } else {
+        // Horizontal swimming body pitch when moving; upright treading water when idle
+        goalBodyRx = 0.18 + swimMove * 0.86;
+        goalBodyLift = Math.sin(t * 2.8) * 0.05 + swimMove * 0.24;
+        const kickAmp = 0.34 + swimMove * 0.38;
+        goalLLegRx = Math.sin(swimPhase * 1.65) * kickAmp;
+        goalRLegRx = -Math.sin(swimPhase * 1.65) * kickAmp;
+        if (swimMove > 0.15) {
+          // Alternating freestyle reach & pull
+          goalLArmRx = -1.65 + stroke * 1.05;
+          goalRArmRx = -1.65 - stroke * 1.05;
+          goalLArmRz = 0.22 + Math.max(0, strokeCos) * 0.28;
+          goalRArmRz = -0.22 - Math.max(0, -strokeCos) * 0.28;
+        } else {
+          // Relaxed treading water scull
+          goalLArmRx = -0.68 + stroke * 0.28;
+          goalRArmRx = -0.68 - stroke * 0.28;
+          goalLArmRz = 0.48 + strokeCos * 0.22;
+          goalRArmRz = -0.48 - strokeCos * 0.22;
+        }
+        // Keep head lifted above the waves when horizontal
+        headPivot.rotation.x = Math.max(
+          -0.95,
+          Math.min(0.45, -(Number(pitch) || 0) * 0.5 - swimMove * 0.72),
+        );
+      }
     } else if (isJumping) {
       goalBodyLift = 0.02;
       goalTorsoRx = 0.06;
@@ -1229,6 +1289,7 @@ export function buildCharacterAvatarRig(appearance, options = {}) {
 
     const blend = 1 - Math.exp(-safeDt * 17);
     smoothBodyLift += (goalBodyLift - smoothBodyLift) * blend;
+    smoothBodyRx += (goalBodyRx - smoothBodyRx) * (1 - Math.exp(-safeDt * 11));
     smoothTorsoRx += (goalTorsoRx - smoothTorsoRx) * blend;
     smoothLeftLegRx += (goalLLegRx - smoothLeftLegRx) * blend;
     smoothRightLegRx += (goalRLegRx - smoothRightLegRx) * blend;
@@ -1238,6 +1299,7 @@ export function buildCharacterAvatarRig(appearance, options = {}) {
     smoothRightArmRy += (goalRArmRy - smoothRightArmRy) * blend;
     smoothRightArmRz += (goalRArmRz - smoothRightArmRz) * blend;
 
+    bodyPivot.rotation.x = smoothBodyRx;
     torsoPivot.rotation.x = smoothTorsoRx;
     leftLeg.rotation.x = smoothLeftLegRx;
     rightLeg.rotation.x = smoothRightLegRx;
@@ -1403,6 +1465,150 @@ function createNameplateSprite(rawName) {
   };
 
   sprite.userData.setLabel(rawName);
+  return sprite;
+}
+
+/**
+ * Crisp 3D floating speech bubble sprite for any player or islander speaking in the 3D world.
+ */
+export function createSpeechBubbleSprite() {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 420;
+  canvas.height = 140;
+  const ctx = canvas.getContext("2d");
+
+  let tex = null;
+  const mat = new THREE.SpriteMaterial({
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    opacity: 0,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.center.set(0.5, 0.0);
+  sprite.visible = false;
+  sprite.raycast = () => {};
+
+  let remainingSec = 0;
+
+  function setText(rawText, durationSec = 7.5) {
+    const clean = String(rawText || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    if (!clean) {
+      remainingSec = 0;
+      sprite.visible = false;
+      return;
+    }
+
+    const font = "600 22px -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif";
+    ctx.font = font;
+    const maxLineW = 360;
+    const words = clean.split(" ");
+    const lines = [];
+    let cur = "";
+    for (const w of words) {
+      const test = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(test).width > maxLineW && cur) {
+        lines.push(cur);
+        cur = w;
+        if (lines.length >= 2) break;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur && lines.length < 3) lines.push(cur);
+    if (lines.length === 3 && lines[2].length > 34) {
+      lines[2] = `${lines[2].slice(0, 31)}…`;
+    }
+
+    let maxW = 90;
+    for (const l of lines) {
+      maxW = Math.max(maxW, Math.ceil(ctx.measureText(l).width));
+    }
+    const padX = 20;
+    const padY = 14;
+    const lineH = 27;
+    const bubbleW = Math.min(410, maxW + padX * 2);
+    const bubbleH = lines.length * lineH + padY * 2;
+    const tailH = 12;
+    const nextW = Math.ceil(bubbleW + 8);
+    const nextH = Math.ceil(bubbleH + tailH + 8);
+    const dimsChanged = canvas.width !== nextW || canvas.height !== nextH || !tex;
+
+    if (canvas.width !== nextW) canvas.width = nextW;
+    if (canvas.height !== nextH) canvas.height = nextH;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const bx = 4;
+    const by = 4;
+    drawRoundedPill(ctx, bx, by, bubbleW, bubbleH, 20);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "rgba(22, 27, 24, 0.16)";
+    ctx.stroke();
+
+    // Pointer triangle tail
+    const cx = bx + bubbleW * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 9, by + bubbleH - 1);
+    ctx.lineTo(cx, by + bubbleH + tailH);
+    ctx.lineTo(cx + 9, by + bubbleH - 1);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    ctx.fill();
+
+    ctx.font = font;
+    ctx.fillStyle = "#161b18";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], cx, by + padY + lineH * (i + 0.5));
+    }
+
+    if (dimsChanged) {
+      if (tex) tex.dispose();
+      tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      mat.map = tex;
+      mat.needsUpdate = true;
+    } else {
+      tex.needsUpdate = true;
+    }
+
+    const worldH = (nextH / 58) * 0.34;
+    const worldW = worldH * (canvas.width / canvas.height);
+    sprite.scale.set(worldW, worldH, 1);
+    mat.opacity = 1;
+    sprite.visible = true;
+    remainingSec = Math.max(2.5, Number(durationSec) || 7.5);
+  }
+
+  function step(dt) {
+    if (remainingSec <= 0) return;
+    remainingSec -= dt;
+    if (remainingSec <= 0) {
+      remainingSec = 0;
+      sprite.visible = false;
+      mat.opacity = 0;
+    } else if (remainingSec < 0.8) {
+      mat.opacity = Math.max(0, remainingSec / 0.8);
+    } else {
+      mat.opacity = 1;
+    }
+  }
+
+  sprite.userData.setText = setText;
+  sprite.userData.step = step;
+  sprite.userData.dispose = () => {
+    if (tex) {
+      tex.dispose();
+      tex = null;
+    }
+    mat.dispose();
+  };
   return sprite;
 }
 
@@ -1606,6 +1812,36 @@ export class RemotePlayerManager {
     }
   }
 
+  showPeerSpeechBubble(idOrObj, text, durationSec = 7.5) {
+    const id = String(idOrObj && typeof idOrObj === "object" ? idOrObj.id : idOrObj || "");
+    const peer = this.peers.get(id);
+    if (!peer || !text) return;
+    if (!peer.speechBubble) {
+      const bubble = createSpeechBubbleSprite();
+      if (!bubble) return;
+      bubble.position.set(0, computeNameplateHeight(peer.appearance, peer.scale) + 0.32, 0);
+      peer.rig.root.add(bubble);
+      peer.speechBubble = bubble;
+    }
+    peer.speechBubble.userData?.setText?.(text, durationSec);
+  }
+
+  getPeerList() {
+    const out = [];
+    for (const peer of this.peers.values()) {
+      out.push({
+        id: peer.id,
+        name: peer.name || "Explorer",
+        x: peer.curX,
+        y: peer.curY,
+        z: peer.curZ,
+        room: peer.room,
+        mode: peer.mode,
+      });
+    }
+    return out;
+  }
+
   removePeer(idOrObj) {
     const key = String(idOrObj && typeof idOrObj === "object" ? idOrObj.id : idOrObj || "");
     const peer = this.peers.get(key);
@@ -1613,6 +1849,10 @@ export class RemotePlayerManager {
     if (peer.nameplate) {
       peer.rig.root.remove(peer.nameplate);
       peer.nameplate.userData?.dispose?.();
+    }
+    if (peer.speechBubble) {
+      peer.rig.root.remove(peer.speechBubble);
+      peer.speechBubble.userData?.dispose?.();
     }
     this.group.remove(peer.rig.root);
     peer.rig.dispose();
@@ -1708,8 +1948,13 @@ export class RemotePlayerManager {
       } else if (typeof getGroundHeight === "function") {
         const gy = getGroundHeight(goalX, goalZ);
         if (peer.mode === "aerial") {
-          goalY = gy;
-        } else if (peer.anim !== "sit" && peer.anim !== "ride") {
+          goalY = Math.max(gy, -1.45);
+        } else if (
+          peer.anim !== "sit" &&
+          peer.anim !== "ride" &&
+          peer.anim !== "swim" &&
+          peer.anim !== "sail"
+        ) {
           goalY = Math.max(gy, goalY);
         }
       }
@@ -1739,9 +1984,21 @@ export class RemotePlayerManager {
       const effSpeed = peer.mode === "aerial" ? 0 : Math.max(movedSpeed * 0.7 + netSpeed * 0.3, 0);
 
       let effAnim = peer.mode === "aerial" ? "idle" : peer.anim;
-      if (peer.emoteJumpY > 0.03 && effAnim !== "sit" && effAnim !== "ride") {
+      if (
+        peer.emoteJumpY > 0.03 &&
+        effAnim !== "sit" &&
+        effAnim !== "ride" &&
+        effAnim !== "swim" &&
+        effAnim !== "sail"
+      ) {
         effAnim = "jump";
-      } else if (effAnim !== "sit" && effAnim !== "ride" && effAnim !== "jump") {
+      } else if (
+        effAnim !== "sit" &&
+        effAnim !== "ride" &&
+        effAnim !== "jump" &&
+        effAnim !== "swim" &&
+        effAnim !== "sail"
+      ) {
         if (effSpeed > 6.5) effAnim = "run";
         else if (effSpeed > 0.35) effAnim = "walk";
         else if (effAnim === "walk" || effAnim === "run") effAnim = "idle";
@@ -1759,6 +2016,7 @@ export class RemotePlayerManager {
         waveTimer: peer.waveTimer,
         isFirstPerson: false,
       });
+      peer.speechBubble?.userData?.step?.(safeDt);
     }
   }
 

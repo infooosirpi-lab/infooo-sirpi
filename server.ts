@@ -3,9 +3,11 @@ import http from "node:http";
 import path from "node:path";
 import stream from "node:stream";
 import url from "node:url";
+import { ThinkingLevel } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 import { checkIslandContentPolicy } from "./src/content_policy";
 import { type AppEnv, resolveRuntimeEnv } from "./src/env_types";
+import { createGeminiSdkClient } from "./src/gemini_models";
 import { resolveWorldLiveFeeds } from "./src/live_feeds";
 import { chooseMoveWithGeminiFlashLite, validateMinigameRequest } from "./src/minigame_ai";
 import { MultiplayerHub } from "./src/multiplayer_hub";
@@ -75,6 +77,24 @@ function allowTrafficIncidentReport(ipHash: string): boolean {
     return true;
   }
   if (cur.count >= 24) return false;
+  cur.count++;
+  return true;
+}
+
+const talkBuckets = new Map<string, { windowStart: number; count: number }>();
+function allowIslandTalk(ipHash: string): boolean {
+  const now = Date.now();
+  if (talkBuckets.size > 1024) {
+    for (const [k, b] of talkBuckets.entries()) {
+      if (now - b.windowStart > 60_000) talkBuckets.delete(k);
+    }
+  }
+  const cur = talkBuckets.get(ipHash);
+  if (!cur || now - cur.windowStart > 60_000) {
+    talkBuckets.set(ipHash, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (cur.count >= 40) return false;
   cur.count++;
   return true;
 }
@@ -384,6 +404,93 @@ export async function startServer(customPort?: number) {
           validMoves: validated.validMoves,
         });
         return jsonResponse(request, { ok: true, ...result }, 200);
+      }
+
+      if (url.pathname === "/api/talk") {
+        if (request.method !== "POST") {
+          return jsonResponse(request, { ok: false, error: "Method not allowed." }, 405);
+        }
+        const csrfErr = verifyMutationSecurity(request);
+        if (csrfErr) {
+          return jsonResponse(request, { ok: false, error: csrfErr }, 403);
+        }
+        const apiKey = env.GEMINI_API_KEY;
+        if (!apiKey) {
+          return jsonResponse(
+            request,
+            { ok: false, error: "Island conversation requires GEMINI_API_KEY in Settings > Secrets." },
+            503,
+          );
+        }
+        const id = await resolveVisitorIdentity(request, env);
+        if (!allowIslandTalk(id.ipHash)) {
+          return jsonResponse(
+            request,
+            { ok: false, error: "Too many messages right now — pause a moment." },
+            429,
+          );
+        }
+        const parsedBody = await readBoundedJsonBody(request, 16_384);
+        if (!parsedBody.ok) {
+          return jsonResponse(request, { ok: false, error: parsedBody.error }, parsedBody.status);
+        }
+        const raw = parsedBody.data;
+        const message = sanitizePlainText(raw.message, 320, true);
+        if (!message) {
+          return jsonResponse(request, { ok: false, error: "Say something first." }, 400);
+        }
+        const speakerName = sanitizePlainText(raw.speakerName, 24, true) || "Explorer";
+        const targetName = sanitizePlainText(raw.targetName, 36, true) || "Islander";
+        const targetRole = sanitizePlainText(raw.targetRole, 48, true) || "island resident";
+        const targetLocation = sanitizePlainText(raw.targetLocation, 48, true) || "GeminIsland";
+        const rawHistory = Array.isArray(raw.history) ? raw.history.slice(-8) : [];
+        const historyLines: string[] = [];
+        for (const item of rawHistory) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const who = sanitizePlainText(rec.who, 28, true);
+          const text = sanitizePlainText(rec.text, 220, true);
+          if (who && text) historyLines.push(`${who}: ${text}`);
+        }
+
+        const ai = createGeminiSdkClient(apiKey);
+        const systemInstruction = [
+          `You are ${targetName}, a friendly, expressive ${targetRole} living on sunlit GeminIsland (currently near ${targetLocation}).`,
+          "You can talk warmly, thoughtfully, and knowledgeably with visitors about literally ANYTHING they bring up — everyday life, science, movies, sports (football, cricket), food, fruit & veggies, jokes, advice, stories, or island adventures.",
+          "Reply directly in 1 to 3 short, natural conversational sentences (under 45 words total). No markdown formatting, no stage directions, no bullet lists — just genuine spoken dialogue.",
+        ].join(" ");
+
+        const conversationPrompt =
+          historyLines.length > 0
+            ? `Recent conversation:\n${historyLines.join("\n")}\n\n${speakerName}: ${message}\n${targetName}:`
+            : `${speakerName} walks up to you and says: "${message}"\nReply naturally as ${targetName}:`;
+
+        try {
+          const response = await ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: conversationPrompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          const reply = sanitizePlainText(response.text ?? "", 280, true);
+          if (!reply) {
+            return jsonResponse(
+              request,
+              { ok: false, error: "Could not get a reply right now. Please try again." },
+              502,
+            );
+          }
+          return jsonResponse(request, { ok: true, reply, targetName }, 200);
+        } catch (err) {
+          safeLogError("api_talk_gemini", err, [apiKey]);
+          return jsonResponse(
+            request,
+            { ok: false, error: "Unable to reach conversation service right now. Check your API key in Settings > Secrets." },
+            502,
+          );
+        }
       }
 
       if (url.pathname === "/api/build") {

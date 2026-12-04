@@ -3,6 +3,7 @@
 
 import * as THREE from "three";
 import { Vox, buildVoxelMesh, mergeVoxelMeshInstances } from "./vox.js";
+import { createSpeechBubbleSprite } from "./character_system.js";
 
 const SKIN_TONES = ["#f5cfa8", "#e6b48a", "#c98e63", "#8d5838", "#f7dcc0"];
 const PANTS_COLORS = ["#394a6d", "#4b4f59", "#6b4f3a", "#3d6b5e", "#54476e"];
@@ -149,8 +150,22 @@ export class VillagerAgent {
     this.smoothDirZ = Math.cos(this.yaw);
     this.stuckSec = 0;
     this.initialSanitized = false;
+    this.speechBubble = null;
 
     this.group.position.set(this.x, 0, this.z);
+  }
+
+  say(text, durationSec = 7.2) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    if (!this.speechBubble) {
+      const bubble = createSpeechBubbleSprite();
+      if (!bubble) return;
+      bubble.position.set(0, 2.25, 0);
+      this.group.add(bubble);
+      this.speechBubble = bubble;
+    }
+    this.speechBubble.userData?.setText?.(clean, durationSec);
   }
 
   sanitizeTarget(rawX, rawZ) {
@@ -332,6 +347,7 @@ export class VillagerAgent {
     this.group.position.set(this.x, bounce, this.z);
     this.group.rotation.y = this.yaw;
     this.group.scale.setScalar(this.scale);
+    this.speechBubble?.userData?.step?.(dt);
   }
 
   walkToward(rawTx, rawTz, speed, dt, isBoarding = false) {
@@ -502,6 +518,7 @@ export class VillagerAgent {
   }
 
   dispose() {
+    this.speechBubble?.userData?.dispose?.();
     this.rig.root.userData.dispose?.();
   }
 }

@@ -269,14 +269,16 @@ body {
     gap: 4px;
   }
 
-  #recenter-btn {
+  #recenter-btn,
+  #harbor-btn {
     padding: 0;
     width: 36px;
     min-height: 36px;
     justify-content: center;
   }
 
-  #recenter-btn > span {
+  #recenter-btn > span,
+  #harbor-btn > span {
     display: none;
   }
 
@@ -892,6 +894,38 @@ body[data-walk-mobile="1"] .walk-esc-hint {
   display: none !important;
 }
 
+/* ---------------- Subtle Nautical Controls Hint ---------------- */
+.sea-hud-hint {
+  position: fixed;
+  top: calc(max(16px, env(safe-area-inset-top, 16px)) + 38px);
+  left: max(16px, env(safe-area-inset-left, 16px));
+  z-index: 25;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(16, 36, 44, 0.84);
+  color: rgba(244, 252, 255, 0.95);
+  font: inherit;
+  font-size: 0.77rem;
+  font-weight: 560;
+  letter-spacing: -0.005em;
+  padding: 6px 12px;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(8, 22, 28, 0.22);
+  max-width: calc(100vw - 32px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 780px) {
+  .sea-hud-hint {
+    top: calc(max(12px, env(safe-area-inset-top, 12px)) + 50px);
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 0.74rem;
+  }
+}
+
 @media (pointer: coarse) {
   .interact-prompt {
     padding: 9px 16px;
@@ -1234,12 +1268,562 @@ body[data-walk-mobile="1"] .walk-esc-hint {
   }
 }
 
+/* ── Places Popover Menu ───────────────────────────────────────────────── */
+.places-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.places-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 268px;
+  max-height: min(68vh, 460px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(22, 27, 24, 0.14);
+  box-shadow: 0 14px 36px rgba(15, 28, 18, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 42;
+}
+
+.places-menu[hidden] {
+  display: none;
+}
+
+.places-group-title {
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #5f6963;
+  padding: 8px 10px 4px;
+}
+
+.places-group-title:first-child {
+  padding-top: 4px;
+}
+
+.places-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #161b18;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 560;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: background-color 0.12s ease;
+}
+
+.places-item:hover {
+  background: rgba(22, 27, 24, 0.07);
+}
+
+.places-item-sub {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: #5f6963;
+}
+
+/* ── Talk Button Unread Indicator ──────────────────────────────────────── */
+.cam-talk-btn {
+  position: relative;
+}
+
+.talk-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #df5246;
+  flex-shrink: 0;
+}
+
+/* ── Quick Sports Action Button (Swing Bat / Kick Ball) ────────────────── */
+.sport-action-btn {
+  position: fixed;
+  left: 50%;
+  bottom: 138px;
+  transform: translateX(-50%);
+  z-index: 26;
+  appearance: none;
+  border: 1px solid rgba(22, 27, 24, 0.16);
+  border-radius: 999px;
+  background: rgba(22, 27, 24, 0.94);
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 620;
+  padding: 8px 16px 8px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(15, 28, 18, 0.25);
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.sport-action-btn:active {
+  transform: translateX(-50%) scale(0.96);
+}
+
+.sport-action-btn[hidden] {
+  display: none;
+}
+
+.sport-action-btn .interact-key {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.28);
+  padding: 2px 7px;
+  min-width: auto;
+}
+
+/* ── Floating Talk Panel ───────────────────────────────────────────────── */
+.talk-panel {
+  position: fixed;
+  left: 16px;
+  bottom: 18px;
+  width: min(352px, calc(100vw - 32px));
+  max-height: min(440px, 66dvh);
+  z-index: 38;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(22, 27, 24, 0.14);
+  border-radius: 18px;
+  box-shadow: 0 16px 42px rgba(15, 28, 18, 0.2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #161b18;
+}
+
+.talk-panel[hidden] {
+  display: none;
+}
+
+.talk-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px 6px 14px;
+  border-bottom: 1px solid rgba(22, 27, 24, 0.08);
+}
+
+.talk-target-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.talk-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #5f6963;
+}
+
+.talk-target-select {
+  width: 100%;
+  border: 1px solid rgba(22, 27, 24, 0.14);
+  border-radius: 9px;
+  background: #f6f8f6;
+  color: #161b18;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+
+.talk-subtitle {
+  font-size: 0.75rem;
+  color: #5f6963;
+  padding: 5px 14px 6px;
+  background: #f9fbf9;
+  border-bottom: 1px solid rgba(22, 27, 24, 0.06);
+}
+
+.talk-messages {
+  flex: 1;
+  min-height: 150px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.talk-empty {
+  margin: auto;
+  text-align: center;
+  font-size: 0.8rem;
+  color: #5f6963;
+  padding: 16px 12px;
+}
+
+.talk-msg {
+  max-width: 88%;
+  padding: 8px 11px;
+  border-radius: 13px;
+  font-size: 0.83rem;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.talk-msg.is-mine {
+  align-self: flex-end;
+  background: #161b18;
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+}
+
+.talk-msg.is-theirs {
+  align-self: flex-start;
+  background: #f1f5f1;
+  color: #161b18;
+  border-bottom-left-radius: 4px;
+}
+
+.talk-msg-meta {
+  font-size: 0.69rem;
+  font-weight: 700;
+  opacity: 0.72;
+  margin-bottom: 2px;
+}
+
+.talk-error {
+  margin: 0 12px 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: #fdecec;
+  color: #9e2a22;
+  font-size: 0.76rem;
+  font-weight: 560;
+}
+
+.talk-form {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid rgba(22, 27, 24, 0.08);
+  background: #ffffff;
+}
+
+.talk-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border: 1px solid rgba(22, 27, 24, 0.16);
+  border-radius: 10px;
+  padding: 0 11px;
+  font: inherit;
+  font-size: 0.84rem;
+  color: #161b18;
+  background: #fafcfa;
+}
+
+.talk-input:focus {
+  outline: 2px solid #161b18;
+  outline-offset: -1px;
+  background: #ffffff;
+}
+
+.talk-send-btn {
+  appearance: none;
+  border: none;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: #161b18;
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.talk-send-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ── Supermarket Counter Dialog ────────────────────────────────────────── */
+.market-dialog {
+  width: min(860px, 94vw);
+  max-width: min(860px, 94vw);
+  max-height: min(86dvh, 720px);
+  padding: 0;
+  border: 1px solid rgba(22, 27, 24, 0.14);
+  border-radius: 22px;
+  background: #ffffff;
+  color: #161b18;
+  box-shadow: 0 24px 70px rgba(15, 28, 18, 0.28);
+  overflow: hidden;
+  margin: auto;
+}
+
+.market-dialog::backdrop {
+  background: rgba(15, 28, 18, 0.42);
+}
+
+.mkt-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86dvh, 720px);
+}
+
+.mkt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  border-bottom: 1px solid rgba(22, 27, 24, 0.08);
+  background: #fbfdfb;
+}
+
+.mkt-title-wrap h2 {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.mkt-title-wrap p {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: #5f6963;
+}
+
+.mkt-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mkt-coins-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #fff6db;
+  border: 1px solid rgba(198, 146, 20, 0.32);
+  color: #7a5200;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.mkt-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgba(22, 27, 24, 0.07);
+}
+
+.mkt-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 248px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.mkt-grid {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+
+.mkt-card {
+  border: 1px solid rgba(22, 27, 24, 0.11);
+  border-radius: 14px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #ffffff;
+}
+
+.mkt-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mkt-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+  border: 1px solid rgba(22, 27, 24, 0.1);
+}
+
+.mkt-price {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #2f6b3c;
+}
+
+.mkt-item-name {
+  font-size: 0.86rem;
+  font-weight: 640;
+}
+
+.mkt-item-unit {
+  font-size: 0.73rem;
+  color: #5f6963;
+}
+
+.mkt-qty-row {
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mkt-qty-btn {
+  appearance: none;
+  border: 1px solid rgba(22, 27, 24, 0.16);
+  background: #f6f8f6;
+  color: #161b18;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mkt-qty-btn:hover {
+  background: #e9efe9;
+}
+
+.mkt-add-btn {
+  flex: 1;
+  appearance: none;
+  border: none;
+  background: #161b18;
+  color: #ffffff;
+  height: 28px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.77rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mkt-sidebar {
+  border-left: 1px solid rgba(22, 27, 24, 0.08);
+  padding: 14px;
+  background: #f9fbf9;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.mkt-side-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #5f6963;
+  margin: 0;
+}
+
+.mkt-basket-list,
+.mkt-bag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8rem;
+}
+
+.mkt-basket-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mkt-total-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.88rem;
+  font-weight: 700;
+  padding-top: 8px;
+  border-top: 1px solid rgba(22, 27, 24, 0.1);
+}
+
+.mkt-empty-note {
+  font-size: 0.77rem;
+  color: #5f6963;
+}
+
+@media (max-width: 720px) {
+  .mkt-body {
+    grid-template-columns: 1fr;
+  }
+
+  .mkt-sidebar {
+    border-left: none;
+    border-top: 1px solid rgba(22, 27, 24, 0.08);
+  }
+
+  .talk-panel {
+    left: 10px;
+    bottom: 72px;
+    width: calc(100vw - 20px);
+    max-height: 54dvh;
+  }
+
+  .places-menu {
+    right: -18px;
+    width: 244px;
+  }
+}
+
 body[data-og-capture="1"] .cam-controls,
 body[data-og-capture="1"] #avatar-btn,
+body[data-og-capture="1"] #places-btn,
+body[data-og-capture="1"] #places-menu,
+body[data-og-capture="1"] #talk-btn,
+body[data-og-capture="1"] #talk-panel,
+body[data-og-capture="1"] #market-dialog,
+body[data-og-capture="1"] #sport-action-btn,
 body[data-og-capture="1"] #online-pill,
 body[data-og-capture="1"] #interact-prompt,
 body[data-og-capture="1"] #walk-esc-hint,
 body[data-og-capture="1"] .walk-esc-hint,
+body[data-og-capture="1"] #sea-hud-hint,
+body[data-og-capture="1"] .sea-hud-hint,
 body[data-og-capture="1"] #avatar-dialog,
 body[data-og-capture="1"] .avatar-dialog,
 body[data-og-capture="1"] .walk-joystick,
@@ -1248,3 +1832,4 @@ body[data-og-capture="1"] .hover-card,
 body[data-og-capture="1"] .weave-toast {
   display: none !important;
 }
+

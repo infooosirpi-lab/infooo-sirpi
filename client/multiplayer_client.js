@@ -30,7 +30,7 @@ const APPEARANCE_KEYS = [
   "shoeColor",
 ];
 
-const VALID_ANIMS = new Set(["idle", "walk", "run", "jump", "ride", "sit", "wave"]);
+const VALID_ANIMS = new Set(["idle", "walk", "run", "jump", "ride", "sit", "wave", "swim", "sail"]);
 const VALID_EMOTES = new Set(["wave", "jump", "cheer"]);
 const RIDE_ID_RE = /^[a-zA-Z0-9_#-]+$/;
 const ROOM_ID_RE = /^[a-zA-Z0-9_-]+$/;
@@ -82,9 +82,9 @@ function normalizeClientPose(raw) {
 
   return {
     mode,
-    x: clampRound(src.x, -240, 240, 1000, 0),
+    x: clampRound(src.x, -380, 380, 1000, 0),
     y: clampRound(src.y, -20, 600, 1000, 0),
-    z: clampRound(src.z, -240, 240, 1000, 0),
+    z: clampRound(src.z, -380, 380, 1000, 0),
     yaw: wrapYaw(src.yaw, 0),
     pitch: clampRound(src.pitch, -1.6, 1.6, 1000, 0),
     vx: clampRound(src.vx, -25, 25, 100, 0),
@@ -171,6 +171,9 @@ export function createMultiplayerClient(options = {}) {
     onPeerProfile,
     onPeerEmote,
     onPeerLeave,
+    onShipUpdate,
+    onChatMessage,
+    onSportEvent,
     onOnlineCountChange,
   } = options;
 
@@ -222,6 +225,12 @@ export function createMultiplayerClient(options = {}) {
     if (!payload || typeof payload !== "object") return false;
     if (payload.t === "pose") {
       const idx = httpOutbox.findIndex((e) => e.t === "pose");
+      if (idx >= 0) {
+        httpOutbox[idx] = payload;
+        return true;
+      }
+    } else if (payload.t === "ship" && typeof payload.shipId === "string") {
+      const idx = httpOutbox.findIndex((e) => e.t === "ship" && e.shipId === payload.shipId);
       if (idx >= 0) {
         httpOutbox[idx] = payload;
         return true;
@@ -354,6 +363,55 @@ export function createMultiplayerClient(options = {}) {
       lastEmoteSentAt = now;
     }
     return ok;
+  }
+
+  let lastShipSentAt = 0;
+  function sendShipUpdate(shipState, force = false) {
+    if (!multiplayerEnabled || !isConnected() || !shipState || !shipState.shipId) return false;
+    const now = Date.now();
+    if (!force && now - lastShipSentAt < POSE_TICK_MS) return false;
+    const shipId = sanitizeOptionalId(shipState.shipId, ROOM_ID_RE);
+    if (!shipId) return false;
+    const ok = safeSendJson({
+      t: "ship",
+      shipId,
+      x: clampRound(shipState.x, -380, 380, 1000, 0),
+      z: clampRound(shipState.z, -380, 380, 1000, 0),
+      yaw: wrapYaw(shipState.yaw, 0),
+      speed: clampRound(shipState.speed, -12, 24, 100, 0),
+      rudder: clampRound(shipState.rudder, -1, 1, 100, 0),
+      active: Boolean(shipState.active),
+    });
+    if (ok) {
+      lastShipSentAt = now;
+    }
+    return ok;
+  }
+
+  let lastChatSentAt = 0;
+  function sendChat(text, target = null) {
+    if (!multiplayerEnabled || !isConnected()) return false;
+    const clean = stripControlChars(String(text || "")).replace(/\s+/g, " ").trim().slice(0, 220);
+    if (!clean) return false;
+    const now = Date.now();
+    if (now - lastChatSentAt < 450) return false;
+    const payload = {
+      t: "chat",
+      text: clean,
+    };
+    if (target?.id) payload.targetId = sanitizeOptionalId(target.id, RIDE_ID_RE);
+    if (target?.name) payload.targetName = stripControlChars(String(target.name)).trim().slice(0, 32);
+    const ok = safeSendJson(payload);
+    if (ok) lastChatSentAt = now;
+    return ok;
+  }
+
+  function sendSportEvent(event) {
+    if (!multiplayerEnabled || !isConnected() || !event || !event.venueId || !event.kind) return false;
+    return safeSendJson({
+      t: "sport",
+      ...event,
+    });
   }
 
   function forcePoseSync() {
@@ -542,6 +600,24 @@ export function createMultiplayerClient(options = {}) {
       case "mp_emote": {
         if (msg.id && msg.id !== selfId) {
           onPeerEmote?.(msg);
+        }
+        break;
+      }
+      case "mp_ship": {
+        if (msg.ship && msg.ship.shipId) {
+          onShipUpdate?.(msg.ship);
+        }
+        break;
+      }
+      case "mp_chat": {
+        if (msg.chat && msg.chat.text) {
+          onChatMessage?.(msg.chat);
+        }
+        break;
+      }
+      case "mp_sport": {
+        if (msg.event && msg.event.venueId && msg.senderId !== selfId) {
+          onSportEvent?.(msg.event, msg.senderId);
         }
         break;
       }
@@ -785,6 +861,9 @@ export function createMultiplayerClient(options = {}) {
   return {
     sendProfile,
     sendEmote,
+    sendShipUpdate,
+    sendChat,
+    sendSportEvent,
     forcePoseSync,
     getSelfId: () => selfId,
     getOnlineCount: () => onlineCount,

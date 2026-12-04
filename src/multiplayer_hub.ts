@@ -15,21 +15,26 @@ import { verifyWebSocketOrigin } from "./security";
 import type {
   MultiplayerAnim,
   MultiplayerAppearance,
+  MultiplayerChatMessage,
   MultiplayerEmoteKind,
   MultiplayerMode,
   MultiplayerPlayerState,
   MultiplayerPose,
   MultiplayerServerMessage,
+  MultiplayerShipState,
   MultiplayerSocketAttachment,
+  MultiplayerSportEvent,
 } from "./types";
 
 const MP_MAX_WS_BYTES = 2048;
 const MP_STALE_TIMEOUT_MS = 120_000;
 const MP_HTTP_SESSION_TTL_MS = 35_000;
 const MP_POSE_WINDOW_MS = 1_000;
-const MP_MAX_POSES_PER_WINDOW = 26;
+const MP_MAX_POSES_PER_WINDOW = 36;
 const MP_MIN_PROFILE_INTERVAL_MS = 200;
 const MP_MIN_EMOTE_INTERVAL_MS = 250;
+const MP_MIN_CHAT_INTERVAL_MS = 450;
+const MP_MAX_RECENT_CHAT = 30;
 
 const MP_VALID_ANIMS = new Set<MultiplayerAnim>([
   "idle",
@@ -39,6 +44,8 @@ const MP_VALID_ANIMS = new Set<MultiplayerAnim>([
   "ride",
   "sit",
   "wave",
+  "swim",
+  "sail",
 ]);
 const MP_VALID_EMOTES = new Set<MultiplayerEmoteKind>(["wave", "jump", "cheer"]);
 const MP_RIDE_ID_RE = /^[a-zA-Z0-9_#-]+$/;
@@ -174,9 +181,9 @@ function sanitizeMpPose(
 
   return {
     mode,
-    x: clampMpRound(raw.x, -240, 240, 1000, fallback.x),
+    x: clampMpRound(raw.x, -380, 380, 1000, fallback.x),
     y: clampMpRound(raw.y, -20, 600, 1000, fallback.y),
-    z: clampMpRound(raw.z, -240, 240, 1000, fallback.z),
+    z: clampMpRound(raw.z, -380, 380, 1000, fallback.z),
     yaw: sanitizeMpYaw(raw.yaw, fallback.yaw),
     pitch: clampMpRound(raw.pitch, -1.6, 1.6, 1000, fallback.pitch),
     vx: clampMpRound(raw.vx, -25, 25, 100, fallback.vx),
@@ -218,6 +225,7 @@ interface ClientSession {
   windowCount: number;
   lastProfileMs: number;
   lastEmoteMs: number;
+  lastChatMs: number;
   lastPollMs: number;
 }
 
@@ -231,6 +239,8 @@ export class MultiplayerHub {
   private wss: WebSocketServer;
   private sessions = new Map<string, ClientSession>();
   private wsToSessionId = new Map<NodeWebSocket, string>();
+  private ships = new Map<string, MultiplayerShipState>();
+  private recentChat: MultiplayerChatMessage[] = [];
   private cleanupTimer: ReturnType<typeof setInterval>;
 
   constructor() {
@@ -398,6 +408,7 @@ export class MultiplayerHub {
       windowCount: 0,
       lastProfileMs: 0,
       lastEmoteMs: 0,
+      lastChatMs: 0,
       lastPollMs: now,
     };
     this.sessions.set(sessionId, session);
@@ -416,10 +427,25 @@ export class MultiplayerHub {
       return;
     }
 
-    // Coalesce high-frequency pose updates per remote player in HTTP outbox so polling stays tiny
+    // Coalesce high-frequency pose & ship updates in HTTP outbox so polling stays tiny
     if (isPlainRecord(payload) && payload.type === "mp_pose" && typeof payload.id === "string") {
       const existingIdx = session.outbox.findIndex(
         (m) => isPlainRecord(m) && m.type === "mp_pose" && m.id === payload.id,
+      );
+      if (existingIdx >= 0) {
+        session.outbox[existingIdx] = payload;
+        return;
+      }
+    }
+    if (
+      isPlainRecord(payload) &&
+      payload.type === "mp_ship" &&
+      isPlainRecord(payload.ship) &&
+      typeof payload.ship.shipId === "string"
+    ) {
+      const sid = payload.ship.shipId;
+      const existingIdx = session.outbox.findIndex(
+        (m) => isPlainRecord(m) && m.type === "mp_ship" && isPlainRecord(m.ship) && m.ship.shipId === sid,
       );
       if (existingIdx >= 0) {
         session.outbox[existingIdx] = payload;
@@ -478,6 +504,8 @@ export class MultiplayerHub {
       selfId: session.state.id,
       onlineCount,
       players: peers,
+      ships: Array.from(this.ships.values()),
+      recentChat: this.recentChat.slice(-20),
     };
     this.deliverToSession(session, welcome);
     this.broadcastLocalExcept(session.sessionId, {
@@ -569,6 +597,106 @@ export class MultiplayerHub {
           kind: rawEvent.kind as MultiplayerEmoteKind,
         });
       }
+      return;
+    }
+
+    if (t === "ship") {
+      const shipId = sanitizeMpOptionalId(rawEvent.shipId, MP_ROOM_ID_RE, null);
+      if (!shipId) return;
+      const existing = this.ships.get(shipId);
+      const active = rawEvent.active === true;
+      // Only allow updating a ship if it has no captain or is piloted by this player
+      if (existing?.captainId && existing.captainId !== session.state.id) {
+        return;
+      }
+      const nextShip: MultiplayerShipState = {
+        shipId,
+        x: clampMpRound(rawEvent.x, -380, 380, 1000, existing?.x ?? 0),
+        z: clampMpRound(rawEvent.z, -380, 380, 1000, existing?.z ?? 0),
+        yaw: sanitizeMpYaw(rawEvent.yaw, existing?.yaw ?? 0),
+        speed: clampMpRound(rawEvent.speed, -12, 24, 100, 0),
+        rudder: clampMpRound(rawEvent.rudder, -1, 1, 100, 0),
+        captainId: active ? session.state.id : null,
+      };
+      this.ships.set(shipId, nextShip);
+      session.state.lastSeenAt = now;
+      if (session.state.joined) {
+        this.broadcastLocalExcept(session.sessionId, {
+          type: "mp_ship",
+          ship: nextShip,
+        });
+      }
+      return;
+    }
+
+    if (t === "chat") {
+      if (now - session.lastChatMs < MP_MIN_CHAT_INTERVAL_MS) return;
+      const rawText = typeof rawEvent.text === "string" ? stripMpControlChars(rawEvent.text) : "";
+      const text = rawText.replace(/\s+/g, " ").trim().slice(0, 220);
+      if (!text) return;
+      session.lastChatMs = now;
+      session.state.lastSeenAt = now;
+
+      const targetId = sanitizeMpOptionalId(rawEvent.targetId, MP_RIDE_ID_RE, null);
+      const targetName =
+        typeof rawEvent.targetName === "string"
+          ? stripMpControlChars(rawEvent.targetName).replace(/\s+/g, " ").trim().slice(0, 32) || null
+          : null;
+
+      const chatMsg: MultiplayerChatMessage = {
+        id: `msg-${nodeCrypto.randomUUID().slice(0, 8)}`,
+        senderId: session.state.id,
+        senderName: session.state.name || "Explorer",
+        text,
+        targetId,
+        targetName,
+        ts: now,
+      };
+      this.recentChat.push(chatMsg);
+      if (this.recentChat.length > MP_MAX_RECENT_CHAT) {
+        this.recentChat.shift();
+      }
+      if (session.state.joined) {
+        this.broadcastLocalExcept(session.sessionId, {
+          type: "mp_chat",
+          chat: chatMsg,
+        });
+      }
+      return;
+    }
+
+    if (t === "sport") {
+      const venueId = sanitizeMpOptionalId(rawEvent.venueId, MP_ROOM_ID_RE, null);
+      if (!venueId) return;
+      const validKinds = new Set(["football_kick", "football_goal", "cricket_hit"]);
+      const kind =
+        typeof rawEvent.kind === "string" && validKinds.has(rawEvent.kind)
+          ? (rawEvent.kind as MultiplayerSportEvent["kind"])
+          : null;
+      if (!kind) return;
+      session.state.lastSeenAt = now;
+      const ev: MultiplayerSportEvent = {
+        venueId,
+        kind,
+        ...(typeof rawEvent.x === "number" ? { x: clampMpRound(rawEvent.x, -300, 300, 100, 0) } : {}),
+        ...(typeof rawEvent.z === "number" ? { z: clampMpRound(rawEvent.z, -300, 300, 100, 0) } : {}),
+        ...(typeof rawEvent.vx === "number" ? { vx: clampMpRound(rawEvent.vx, -60, 60, 100, 0) } : {}),
+        ...(typeof rawEvent.vy === "number" ? { vy: clampMpRound(rawEvent.vy, -30, 40, 100, 0) } : {}),
+        ...(typeof rawEvent.vz === "number" ? { vz: clampMpRound(rawEvent.vz, -60, 60, 100, 0) } : {}),
+        ...(typeof rawEvent.homeScore === "number" ? { homeScore: Math.max(0, Math.min(99, Math.trunc(rawEvent.homeScore))) } : {}),
+        ...(typeof rawEvent.awayScore === "number" ? { awayScore: Math.max(0, Math.min(99, Math.trunc(rawEvent.awayScore))) } : {}),
+        ...(typeof rawEvent.runs === "number" ? { runs: Math.max(0, Math.min(999, Math.trunc(rawEvent.runs))) } : {}),
+        ...(typeof rawEvent.wickets === "number" ? { wickets: Math.max(0, Math.min(10, Math.trunc(rawEvent.wickets))) } : {}),
+        ...(typeof rawEvent.balls === "number" ? { balls: Math.max(0, Math.min(600, Math.trunc(rawEvent.balls))) } : {}),
+        ...(typeof rawEvent.label === "string" ? { label: stripMpControlChars(rawEvent.label).trim().slice(0, 32) } : {}),
+      };
+      if (session.state.joined) {
+        this.broadcastLocalExcept(session.sessionId, {
+          type: "mp_sport",
+          senderId: session.state.id,
+          event: ev,
+        });
+      }
     }
   }
 
@@ -592,6 +720,23 @@ export class MultiplayerHub {
         session.ws.close(code, reason);
       } catch {
         // ignore
+      }
+    }
+
+    // Release any sea ship piloted by the disconnected player
+    for (const [shipId, ship] of this.ships.entries()) {
+      if (ship.captainId === session.state.id) {
+        const released: MultiplayerShipState = {
+          ...ship,
+          captainId: null,
+          speed: 0,
+          rudder: 0,
+        };
+        this.ships.set(shipId, released);
+        this.broadcastLocalExcept(sessionId, {
+          type: "mp_ship",
+          ship: released,
+        });
       }
     }
 

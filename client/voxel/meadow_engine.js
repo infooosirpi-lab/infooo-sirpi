@@ -17,6 +17,7 @@ import { VillagerAgent, buildBatchedWorldProps, buildWorldPropMesh } from "./vil
 import {
   RemotePlayerManager,
   buildCharacterAvatarRig,
+  createSpeechBubbleSprite,
   loadSavedAppearance,
   sanitizeAppearance,
 } from "./character_system.js";
@@ -26,6 +27,15 @@ import {
   createInteriorAndTransitSystem,
 } from "./interiors_and_transit.js";
 import { INTERACTIVE_HIT_LAYER, createInteractiveController } from "./interactive_games.js";
+import {
+  SEA_MAX_OFFSHORE,
+  SEA_WATER_Y,
+  SWIM_DEPTH_THRESHOLD,
+  WADE_DEPTH_THRESHOLD,
+  createSeaSystem,
+} from "./sea_system.js";
+import { MARKET_CATALOG, createMarketSystem } from "./market_system.js";
+import { createSportsSystem } from "./sports_system.js";
 import {
   Vox,
   buildCreationGroup,
@@ -3423,17 +3433,47 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
   });
   localAvatarRig.root.visible = !ogMode;
   scene.add(localAvatarRig.root);
+  let localSpeechBubble = null;
   let waveTimer = 0;
 
   const remotePlayers = new RemotePlayerManager();
   remotePlayers.group.visible = !ogMode;
   scene.add(remotePlayers.group);
 
+  const seaSystem = createSeaSystem({
+    scene,
+    getIslandInlandMargin,
+    getIslandCliffFactor,
+    getIslandGroundHeight,
+    ogMode,
+  });
+
+  const marketSystem = createMarketSystem({ scene });
+  const sportsSystem = createSportsSystem({
+    scene,
+    onSportToast: (msg) => callbacks.onInteractiveEvent?.(null, msg),
+    onLocalSportEvent: (ev) => callbacks.onLocalSportEvent?.(ev),
+    onCoinsEarned: (amt, reason) => callbacks.onCoinsEarned?.(amt, reason),
+  });
+  const venueObstacles = {
+    walkObstacles: [
+      ...marketSystem.getObstacleCircles().walkObstacles,
+      ...sportsSystem.getObstacleCircles().walkObstacles,
+    ],
+    placementExclusions: [
+      ...marketSystem.getObstacleCircles().placementExclusions,
+      ...sportsSystem.getObstacleCircles().placementExclusions,
+    ],
+  };
+
   let interiorSystem = null;
   let activeInteractionTarget = null;
   let lastInteractionPromptKey = "";
+  let lastSeaActivityKey = "";
+  let latestSimTime = 0;
   let hasWalkedOnce = false;
   let lastExitCamTarget = null;
+  let activeCricketStance = null;
 
   // Unit-radius Highlight Halo (scaled dynamically to match tiny vs colossal creation footprints!)
   const haloGeo = new THREE.RingGeometry(0.92, 1.06, 64);
@@ -3612,7 +3652,7 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     cam.goalEl = cam.el;
   }
 
-  const CLAMP_BOUND = 185;
+  const CLAMP_BOUND = 280;
   function clampTarget() {
     cam.goalTx = Math.max(-CLAMP_BOUND, Math.min(CLAMP_BOUND, cam.goalTx));
     cam.goalTz = Math.max(-CLAMP_BOUND, Math.min(CLAMP_BOUND, cam.goalTz));
@@ -3622,6 +3662,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     const rNew = Math.max(1.3, Number(candidateRadius) || 3.3);
     if (getIslandInlandMargin(x, z) < rNew + 2.2) return false;
     if (Math.hypot(x - CITY_SIGN_POS[0], z - CITY_SIGN_POS[1]) < rNew + 2.2) return false;
+    for (const ex of venueObstacles.placementExclusions) {
+      if (Math.hypot(x - ex.x, z - ex.z) < rNew + ex.r + 0.8) return false;
+    }
     if (!currentWorld) return true;
     for (const c of currentWorld.creations || []) {
       if (c.category === "aircraft" || c.behavior?.type === "fly_circle") continue;
@@ -3724,6 +3767,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
       }
     }
 
+    for (const wo of venueObstacles.walkObstacles) {
+      cachedVillagerObstacles.push({ ent: null, x: wo.x, z: wo.z, r: wo.r + 0.7 });
+    }
     cachedPonds = (currentWorld?.props || []).filter((p) => p.kind === "pond");
     cachedVillagers = Array.from(villagerAgents.values());
   }
@@ -3808,6 +3854,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     jumpVy: 0,
     bobPhase: 0,
     settleT: 1,
+    swimming: false,
+    wading: false,
+    swimRippleTimer: 0,
   };
 
   function screenToGround(clientX, clientY) {
@@ -4814,6 +4863,12 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
 
   function getWalkSurfaceHeight(px, pz, curFeetY) {
     let bestY = getIslandGroundHeight(px, pz);
+    const pierY = seaSystem.getPierSurfaceHeight(px, pz);
+    if (pierY !== null && pierY > bestY) {
+      bestY = pierY;
+    } else if (pierY === null && seaSystem.getWaterDepth(px, pz) >= SWIM_DEPTH_THRESHOLD) {
+      bestY = Math.max(bestY, SEA_WATER_Y - 0.92);
+    }
     for (const ent of creationEntities.values()) {
       if (!isSkateHalfpipeEntity(ent)) continue;
       const spec = getSkateHalfpipeSpec(ent);
@@ -4863,8 +4918,11 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
   }
 
   function isWalkPointClear(x, z, extraMargin = 0) {
-    if (getIslandInlandMargin(x, z) < -5.0 + extraMargin) return false;
+    if (getIslandInlandMargin(x, z) < -SEA_MAX_OFFSHORE + extraMargin) return false;
     if (Math.hypot(x - CITY_SIGN_POS[0], z - CITY_SIGN_POS[1]) < 1.85 + extraMargin) return false;
+    for (const wo of venueObstacles.walkObstacles) {
+      if (Math.hypot(x - wo.x, z - wo.z) < wo.r + 0.35 + extraMargin) return false;
+    }
     for (const pr of currentWorld?.props || []) {
       if (pr.kind === "pond") {
         if (Math.hypot(x - pr.x, z - pr.z) < (pr.radius || 6.6) + 0.25 + extraMargin) return false;
@@ -4918,6 +4976,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
 
     for (let pass = 0; pass < 2; pass++) {
       pushOut(CITY_SIGN_POS[0], CITY_SIGN_POS[1], 1.85);
+      for (const wo of venueObstacles.walkObstacles) {
+        pushOut(wo.x, wo.z, wo.r + 0.35);
+      }
       for (const pr of currentWorld?.props || []) {
         if (pr.kind === "pond") {
           pushOut(pr.x, pr.z, (pr.radius || 6.6) + 0.25);
@@ -4984,7 +5045,7 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
           pushOut(sc.x, sc.z, sc.isCoastalRock ? 0.85 : 0.52);
         }
       }
-      [x, z] = clampPointToIsland(x, z, -5.0);
+      [x, z] = seaSystem.clampPointToSeaBounds(x, z);
     }
     return [x, z];
   }
@@ -5098,9 +5159,27 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
       };
     }
 
+    if (fp.active && seaSystem.getActiveShip()) {
+      return {
+        mode: "walk",
+        x: fp.x,
+        y: fp.feetY,
+        z: fp.z,
+        yaw: fp.yaw,
+        pitch: fp.pitch,
+        vx: fp.vx,
+        vz: fp.vz,
+        anim: "sail",
+        ride: null,
+        seat: 0,
+        room: null,
+      };
+    }
+
     if (fp.active) {
-      const anim =
-        fp.jumpY > 0.03
+      const anim = fp.swimming
+        ? "swim"
+        : fp.jumpY > 0.03
           ? "jump"
           : fp.horizSpeed > 6.4
             ? "run"
@@ -5125,6 +5204,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
       };
     }
 
+    const standingPierY = seaSystem.getPierSurfaceHeight(fp.x, fp.z);
+    const standingSwimming =
+      standingPierY === null && seaSystem.getWaterDepth(fp.x, fp.z) >= SWIM_DEPTH_THRESHOLD;
     return {
       mode,
       x: fp.x,
@@ -5134,7 +5216,7 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
       pitch: 0,
       vx: 0,
       vz: 0,
-      anim: waveTimer > 0 ? "wave" : "idle",
+      anim: standingSwimming ? "swim" : waveTimer > 0 ? "wave" : "idle",
       ride: null,
       seat: 0,
       room: null,
@@ -5177,6 +5259,178 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     return remotePlayers.getPeerCount();
   }
 
+  function getAllTalkablePeople() {
+    const refX = fp.active ? fp.x : cam.tx;
+    const refZ = fp.active ? fp.z : cam.tz;
+    const list = [];
+
+    // 1. Live online players
+    for (const peer of remotePlayers.getPeerList()) {
+      list.push({
+        id: `player:${peer.id}`,
+        peerId: peer.id,
+        name: peer.name,
+        role: "Online Player",
+        location: "GeminIsland",
+        x: peer.x,
+        z: peer.z,
+        isPlayer: true,
+        kind: "player",
+      });
+    }
+
+    // 2. Supermarket shopkeepers
+    for (const p of marketSystem.getNpcPeople()) {
+      list.push({ ...p, isPlayer: false });
+    }
+
+    // 3. Football & Cricket players
+    for (const p of sportsSystem.getNpcPeople()) {
+      list.push({ ...p, isPlayer: false });
+    }
+
+    // 4. Coastal swimmers & ship captains
+    for (const p of seaSystem.getNpcPeople()) {
+      list.push({ ...p, isPlayer: false });
+    }
+
+    // 5. Island villagers
+    for (const ag of villagerAgents.values()) {
+      if (!ag.group.visible || ag.state === "RIDING") continue;
+      list.push({
+        id: `villager:${ag.id}`,
+        villagerId: ag.id,
+        name: ag.data?.name || "Villager",
+        role: ag.data?.role ? `Island ${ag.data.role}` : "Island villager",
+        location: "GeminIsland Meadow",
+        x: ag.x,
+        z: ag.z,
+        isPlayer: false,
+        kind: "villager",
+      });
+    }
+
+    for (const p of list) {
+      p.distance = Math.round(Math.hypot(p.x - refX, p.z - refZ));
+    }
+    list.sort((a, b) => {
+      if (a.isPlayer !== b.isPlayer) return a.isPlayer ? -1 : 1;
+      return a.distance - b.distance;
+    });
+    return list;
+  }
+
+  function findNearestTalkablePerson(x, z, maxDist = 4.6) {
+    const people = getAllTalkablePeople();
+    let best = null;
+    let bestD = maxDist;
+    for (const p of people) {
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  function showLocalSpeechBubble(text, durationSec = 7.5) {
+    const clean = String(text || "").trim();
+    if (!clean || ogMode) return;
+    if (!localSpeechBubble) {
+      const bubble = createSpeechBubbleSprite();
+      if (!bubble) return;
+      bubble.position.set(0, 2.55, 0);
+      localAvatarRig.root.add(bubble);
+      localSpeechBubble = bubble;
+    }
+    localSpeechBubble.userData?.setText?.(clean, durationSec);
+    if (fp.active) {
+      localSpeechBubble.visible = false;
+    }
+  }
+
+  function showPeerSpeechBubble(peerId, text, durationSec = 7.5) {
+    return remotePlayers.showPeerSpeechBubble(peerId, text, durationSec);
+  }
+
+  function showPersonSpeechBubble(personId, text, durationSec = 8.0) {
+    if (!personId || !text) return false;
+    if (String(personId).startsWith("player:")) {
+      return remotePlayers.showPeerSpeechBubble(String(personId).slice(7), text, durationSec);
+    }
+    if (String(personId).startsWith("villager:")) {
+      const vid = String(personId).slice(9);
+      const ag = villagerAgents.get(vid);
+      if (ag) {
+        ag.say(text, durationSec);
+        return true;
+      }
+    }
+    if (marketSystem.showNpcSpeech(personId, text, durationSec)) return true;
+    if (sportsSystem.showNpcSpeech(personId, text, durationSec)) return true;
+    if (seaSystem.showNpcSpeech(personId, text, durationSec)) return true;
+    const directVillager = villagerAgents.get(personId);
+    if (directVillager) {
+      directVillager.say(text, durationSec);
+      return true;
+    }
+    return false;
+  }
+
+  function startCricketBatting(cricketId) {
+    cancelIntroSweep("walk");
+    if (seaSystem.getActiveShip()) disembarkCurrentShip();
+    if (interiorSystem.isInside()) exitCurrentBuilding();
+    if (interiorSystem.isRiding()) hopOffCurrentVehicle();
+    if (interiorSystem.isSitting()) interiorSystem.standUp();
+
+    const stance = sportsSystem.startBattingAt(cricketId);
+    if (!stance) return false;
+    activeCricketStance = stance;
+    if (!fp.active) {
+      enterFirstPersonAtCurrentView(false);
+    }
+    fp.x = stance.x;
+    fp.z = stance.z;
+    const gY = getIslandGroundHeight(stance.x, stance.z);
+    fp.walkSurfaceY = gY;
+    fp.feetY = gY;
+    fp.y = gY + FP_EYE_HEIGHT;
+    fp.yaw = fp.goalYaw = stance.yaw;
+    fp.pitch = fp.goalPitch = stance.pitch;
+    fp.vx = 0;
+    fp.vz = 0;
+    fp.jumpY = 0;
+    fp.jumpVy = 0;
+    fp.horizSpeed = 0;
+    fp.swimming = false;
+    fp.wading = false;
+    fpCamera.position.set(fp.x, fp.y, fp.z);
+    fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
+    fpCamera.updateMatrixWorld();
+    refreshInteractionTarget();
+    return true;
+  }
+
+  function leaveCurrentCricket() {
+    if (!sportsSystem.isBattingCricket()) return false;
+    const exit = sportsSystem.leaveCricket();
+    activeCricketStance = null;
+    if (exit && fp.active) {
+      fp.x = exit.x;
+      fp.z = exit.z;
+      const gY = getIslandGroundHeight(exit.x, exit.z);
+      fp.walkSurfaceY = gY;
+      fp.feetY = gY;
+      fp.y = gY + FP_EYE_HEIGHT;
+      fp.vx = 0;
+      fp.vz = 0;
+    }
+    refreshInteractionTarget();
+    return true;
+  }
+
   function refreshInteractionTarget() {
     if (ogMode) {
       activeInteractionTarget = null;
@@ -5188,17 +5442,87 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     }
 
     const inside = interiorSystem.isInside();
-    const target = interiorSystem.findBestInteractionTarget({
-      fpActive: fp.active,
-      localX: fp.localX,
-      localY: fp.active && inside ? fp.y - INTERIOR_ORIGIN.y : FP_EYE_HEIGHT,
-      localZ: fp.localZ,
-      worldX: fp.x,
-      worldY: fp.y,
-      worldZ: fp.z,
-      yaw: fp.yaw,
-      pitch: fp.pitch,
-    });
+    const activeShip = seaSystem.getActiveShip();
+    let target = null;
+
+    if (fp.active && activeShip) {
+      target = {
+        kind: "leave_ship",
+        id: activeShip.id,
+        label: `Leave ${activeShip.name}`,
+        keyHint: "E",
+      };
+    } else if (fp.active && sportsSystem.isBattingCricket()) {
+      const sportAct = sportsSystem.getNearbySportAction(fp.x, fp.z);
+      if (sportAct) {
+        target = {
+          kind: sportAct.kind,
+          id: sportAct.venueId,
+          label: sportAct.label,
+          keyHint: sportAct.keyHint || "E",
+        };
+      }
+    } else {
+      if (fp.active && !inside && !interiorSystem.isRiding()) {
+        const nearbyShip = seaSystem.findNearestBoardableShip(fp.x, fp.z);
+        if (nearbyShip) {
+          target = {
+            kind: "board_ship",
+            id: nearbyShip.id,
+            label: `Sail ${nearbyShip.name}`,
+            keyHint: "E",
+          };
+        }
+        if (!target) {
+          const nearMarket = marketSystem.findNearestMarket(fp.x, fp.z);
+          if (nearMarket) {
+            target = {
+              kind: "open_market",
+              id: nearMarket.id,
+              label: `Shop at ${nearMarket.name}`,
+              keyHint: "E",
+              market: nearMarket,
+            };
+          }
+        }
+        if (!target) {
+          const sportAct = sportsSystem.getNearbySportAction(fp.x, fp.z);
+          if (sportAct) {
+            target = {
+              kind: sportAct.kind,
+              id: sportAct.venueId,
+              label: sportAct.label,
+              keyHint: sportAct.keyHint || "E",
+            };
+          }
+        }
+      }
+      if (!target) {
+        target = interiorSystem.findBestInteractionTarget({
+          fpActive: fp.active,
+          localX: fp.localX,
+          localY: fp.active && inside ? fp.y - INTERIOR_ORIGIN.y : FP_EYE_HEIGHT,
+          localZ: fp.localZ,
+          worldX: fp.x,
+          worldY: fp.y,
+          worldZ: fp.z,
+          yaw: fp.yaw,
+          pitch: fp.pitch,
+        });
+      }
+      if (!target && fp.active && !inside && !interiorSystem.isRiding()) {
+        const nearPerson = findNearestTalkablePerson(fp.x, fp.z, 4.6);
+        if (nearPerson) {
+          target = {
+            kind: "talk_person",
+            id: nearPerson.id,
+            label: `Talk to ${nearPerson.name}`,
+            keyHint: "E",
+            person: nearPerson,
+          };
+        }
+      }
+    }
     activeInteractionTarget = target || null;
 
     const promptInfo = target
@@ -5235,6 +5559,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     if (ent?.data && !canEnterCreation(ent.data)) return false;
 
     cancelIntroSweep("walk");
+    if (seaSystem.getActiveShip()) {
+      disembarkCurrentShip();
+    }
     if (interiorSystem.isRiding()) {
       hopOffCurrentVehicle();
     } else if (interiorSystem.isSitting() && !interiorSystem.isInside()) {
@@ -5419,6 +5746,102 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     return true;
   }
 
+  function boardShipById(shipId) {
+    if (!shipId) return false;
+    cancelIntroSweep("walk");
+    if (interiorSystem.isInside()) {
+      exitCurrentBuilding();
+    }
+    if (interiorSystem.isRiding()) {
+      hopOffCurrentVehicle();
+    }
+    if (interiorSystem.isSitting()) {
+      interiorSystem.standUp();
+    }
+    const pose = seaSystem.boardShip(shipId, latestSimTime);
+    if (!pose) return false;
+
+    clearInteractiveHover();
+    callbacks.onHoverCreation?.(null, 0, 0, null);
+    pointerGesture = null;
+    activePointers.clear();
+    fpTouchLook = null;
+
+    fp.active = true;
+    hasWalkedOnce = true;
+    dragMode = "walk";
+    fp.settleT = 1;
+    fp.swimming = false;
+    fp.wading = false;
+    fp.x = pose.x;
+    fp.z = pose.z;
+    fp.feetY = pose.y;
+    fp.y = pose.eyeY;
+    fp.yaw = fp.goalYaw = pose.yaw;
+    fp.pitch = fp.goalPitch = -0.05;
+    fp.vx = 0;
+    fp.vz = 0;
+    fp.jumpY = 0;
+    fp.jumpVy = 0;
+    fp.horizSpeed = 0;
+    fp.sprinting = false;
+
+    localAvatarRig.setFirstPersonMode(true);
+    sun.intensity = 2.25;
+    hemi.intensity = 1.12;
+    skyDome.visible = true;
+    skyDome.position.set(fp.x, 0, fp.z);
+    fpCamera.position.set(pose.eyeX, pose.eyeY, pose.eyeZ);
+    fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
+    fpCamera.updateMatrixWorld();
+    syncComposerCamera(fpCamera);
+    canvas.style.cursor = idleCursor();
+    lastUnlockedFpMouse = null;
+
+    const payload = seaSystem.getActiveShipSyncPayload();
+    if (payload) callbacks.onLocalShipUpdate?.(payload, true);
+    callbacks.onDragModeChange?.("walk");
+    refreshInteractionTarget();
+    requestWalkPointerLock();
+    return true;
+  }
+
+  function disembarkCurrentShip() {
+    if (!seaSystem.getActiveShip()) return false;
+    const res = seaSystem.disembarkShip(latestSimTime);
+    if (!res) return false;
+
+    if (res.shipState) {
+      callbacks.onLocalShipUpdate?.(res.shipState, true);
+    }
+
+    fp.x = res.exitX;
+    fp.z = res.exitZ;
+    fp.yaw = fp.goalYaw = res.exitYaw;
+    fp.pitch = fp.goalPitch = -0.04;
+    fp.vx = 0;
+    fp.vz = 0;
+    fp.jumpY = 0;
+    fp.jumpVy = 0;
+    fp.horizSpeed = 0;
+    fp.sprinting = false;
+    fp.settleT = 1;
+
+    const gY = getWalkSurfaceHeight(fp.x, fp.z, 0);
+    fp.walkSurfaceY = gY;
+    fp.feetY = gY;
+    fp.swimming = !res.onPier && seaSystem.getWaterDepth(fp.x, fp.z) >= SWIM_DEPTH_THRESHOLD;
+    fp.y = fp.swimming ? res.waterY + 0.62 : gY + FP_EYE_HEIGHT;
+
+    if (fp.active) {
+      fpCamera.position.set(fp.x, fp.y, fp.z);
+      fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
+      fpCamera.updateMatrixWorld();
+    }
+    refreshInteractionTarget();
+    return true;
+  }
+
   function triggerActiveInteraction() {
     if (!activeInteractionTarget) {
       refreshInteractionTarget();
@@ -5426,6 +5849,31 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     const target = activeInteractionTarget;
     if (!target) return false;
 
+    if (target.kind === "board_ship") {
+      return boardShipById(target.id);
+    }
+    if (target.kind === "leave_ship") {
+      return disembarkCurrentShip();
+    }
+    if (target.kind === "open_market") {
+      releaseWalkPointerLock();
+      callbacks.onOpenMarket?.(target.market || marketSystem.getMarketById(target.id));
+      return true;
+    }
+    if (target.kind === "cricket_bat") {
+      return startCricketBatting(target.id);
+    }
+    if (target.kind === "cricket_leave") {
+      return leaveCurrentCricket();
+    }
+    if (target.kind === "football_kick") {
+      return sportsSystem.kickNearestFootball(fp.x, fp.z, fp.yaw);
+    }
+    if (target.kind === "talk_person") {
+      releaseWalkPointerLock();
+      callbacks.onTalkToPerson?.(target.person);
+      return true;
+    }
     if (target.kind === "enter_building") {
       return enterBuildingById(target.id);
     }
@@ -5627,6 +6075,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
   }
 
   function exitFirstPerson(toHome = false) {
+    if (seaSystem.getActiveShip()) {
+      disembarkCurrentShip();
+    }
     if (interiorSystem.isInside()) {
       exitCurrentBuilding();
     }
@@ -5736,6 +6187,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
 
   function recenterCamera() {
     cancelIntroSweep();
+    if (seaSystem.getActiveShip()) {
+      disembarkCurrentShip();
+    }
     if (interiorSystem.isInside()) {
       exitCurrentBuilding();
     }
@@ -5759,6 +6213,132 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     cam.goalZoom = getHomeZoom();
     cam.goalAz = HOME_AZ;
     cam.goalEl = HOME_EL;
+  }
+
+  function getPlacesCatalog() {
+    const harborWp = seaSystem.getHarborWaypoint();
+    return [
+      {
+        id: "harbor",
+        name: "Sunlit Harbor & Sea",
+        category: "Harbor & Sea",
+        ...harborWp,
+      },
+      ...marketSystem.getWaypoints(),
+      ...sportsSystem.getWaypoints(),
+    ];
+  }
+
+  function goToPlace(placeId) {
+    if (!placeId || placeId === "harbor") {
+      goToHarbor();
+      return true;
+    }
+    const place = getPlacesCatalog().find((p) => p.id === placeId);
+    if (!place) return false;
+
+    cancelIntroSweep();
+    if (seaSystem.getActiveShip()) disembarkCurrentShip();
+    if (sportsSystem.isBattingCricket()) leaveCurrentCricket();
+    if (interiorSystem.isInside()) exitCurrentBuilding();
+    if (interiorSystem.isRiding()) hopOffCurrentVehicle();
+    if (interiorSystem.isSitting()) interiorSystem.standUp();
+
+    const groundY = Number.isFinite(place.deckY)
+      ? place.deckY
+      : getWalkSurfaceHeight(place.walkX, place.walkZ, 0);
+
+    if (fp.active) {
+      fp.x = place.walkX;
+      fp.z = place.walkZ;
+      fp.walkSurfaceY = groundY;
+      fp.feetY = groundY;
+      fp.y = groundY + FP_EYE_HEIGHT;
+      fp.yaw = fp.goalYaw = place.walkYaw ?? 0;
+      fp.pitch = fp.goalPitch = place.walkPitch ?? -0.05;
+      fp.vx = 0;
+      fp.vz = 0;
+      fp.jumpY = 0;
+      fp.jumpVy = 0;
+      fp.swimming = false;
+      fp.wading = false;
+      fp.settleT = 1;
+      fpCamera.position.set(fp.x, fp.y, fp.z);
+      fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
+      fpCamera.updateMatrixWorld();
+      refreshInteractionTarget();
+    } else {
+      cam.goalTx = place.camTx;
+      cam.goalTy = 0;
+      cam.goalTz = place.camTz;
+      cam.goalAz = place.camAz ?? HOME_AZ;
+      cam.goalEl = place.camEl ?? 0.48;
+      cam.goalZoom = Math.max(0.95, getHomeZoom() * 1.15);
+      fp.x = place.walkX;
+      fp.z = place.walkZ;
+      fp.feetY = groundY;
+      fp.walkSurfaceY = groundY;
+      fp.yaw = fp.goalYaw = place.walkYaw ?? 0;
+      fp.pitch = fp.goalPitch = place.walkPitch ?? -0.05;
+      lastExitCamTarget = { x: place.camTx, z: place.camTz };
+    }
+    return true;
+  }
+
+  function goToHarbor() {
+    cancelIntroSweep();
+    if (seaSystem.getActiveShip()) {
+      disembarkCurrentShip();
+    }
+    if (sportsSystem.isBattingCricket()) {
+      leaveCurrentCricket();
+    }
+    if (interiorSystem.isInside()) {
+      exitCurrentBuilding();
+    }
+    if (interiorSystem.isRiding()) {
+      hopOffCurrentVehicle();
+    }
+    if (interiorSystem.isSitting()) {
+      interiorSystem.standUp();
+    }
+
+    const wp = seaSystem.getHarborWaypoint();
+    if (fp.active) {
+      fp.x = wp.walkX;
+      fp.z = wp.walkZ;
+      fp.walkSurfaceY = wp.deckY;
+      fp.feetY = wp.deckY;
+      fp.y = wp.deckY + FP_EYE_HEIGHT;
+      fp.yaw = fp.goalYaw = wp.walkYaw;
+      fp.pitch = fp.goalPitch = wp.walkPitch;
+      fp.vx = 0;
+      fp.vz = 0;
+      fp.jumpY = 0;
+      fp.jumpVy = 0;
+      fp.swimming = false;
+      fp.wading = false;
+      fp.settleT = 1;
+      fpCamera.position.set(fp.x, fp.y, fp.z);
+      fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
+      fpCamera.updateMatrixWorld();
+      refreshInteractionTarget();
+    } else {
+      cam.goalTx = wp.camTx;
+      cam.goalTy = 0;
+      cam.goalTz = wp.camTz;
+      cam.goalAz = wp.camAz;
+      cam.goalEl = wp.camEl;
+      cam.goalZoom = Math.max(0.95, getHomeZoom() * 1.15);
+      // Also move the standing avatar onto the harbor pier so clicking Walk drops them right by the boats!
+      fp.x = wp.walkX;
+      fp.z = wp.walkZ;
+      fp.feetY = wp.deckY;
+      fp.walkSurfaceY = wp.deckY;
+      fp.yaw = fp.goalYaw = wp.walkYaw;
+      fp.pitch = fp.goalPitch = wp.walkPitch;
+      lastExitCamTarget = { x: wp.camTx, z: wp.camTz };
+    }
   }
 
   let lastTrackpadAt = 0;
@@ -5924,6 +6504,9 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
         return;
       }
 
+      if (e.button === 0 && sportsSystem.isBattingCricket()) {
+        sportsSystem.swingCricketBat();
+      }
       if (e.button === 0 && document.pointerLockElement !== canvas) {
         requestWalkPointerLock();
       }
@@ -6348,8 +6931,28 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     if (fp.active) {
       if (e.code === "Space" && e.target?.matches?.("button, a")) return;
 
+      if (!e.repeat && (e.code === "KeyF" || lowerKey === "f")) {
+        if (sportsSystem.isBattingCricket()) {
+          e.preventDefault();
+          sportsSystem.swingCricketBat();
+          return;
+        }
+        if (sportsSystem.kickNearestFootball(fp.x, fp.z, fp.yaw)) {
+          e.preventDefault();
+          return;
+        }
+      }
+
       if (e.code === "Space") {
         e.preventDefault();
+        if (!e.repeat && sportsSystem.isBattingCricket()) {
+          sportsSystem.swingCricketBat();
+          return;
+        }
+        if (!e.repeat && seaSystem.getActiveShip()) {
+          disembarkCurrentShip();
+          return;
+        }
         if (!e.repeat && interiorSystem.isRiding()) {
           hopOffCurrentVehicle();
           return;
@@ -6369,8 +6972,14 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
           refreshInteractionTarget();
           return;
         }
+        if (!e.repeat && sportsSystem.kickNearestFootball(fp.x, fp.z, fp.yaw)) {
+          return;
+        }
         if (fp.jumpY <= 0.002) {
-          fp.jumpVy = 5.2;
+          fp.jumpVy = fp.swimming ? 3.8 : 5.2;
+          if (fp.swimming) {
+            seaSystem.spawnRipple(fp.x, fp.z, 0.45, 2.2, 1.25, 0.72);
+          }
         }
       }
 
@@ -6561,6 +7170,7 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     const dt = Math.min(0.05, Math.max(0.001, rawDeltaMs / 1000));
     lastNow = now;
     const t = now * 0.001;
+    latestSimTime = t;
     frameTick = (frameTick + 1) | 0;
 
     if (waveTimer > 0) {
@@ -6693,6 +7303,37 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
       );
     }
 
+    // Step sea ships, coastal swimmers, and ocean ripples (passing helm controls when player is sailing!)
+    const activeSeaShip = fp.active ? seaSystem.getActiveShip() : null;
+    let shipSteer = inRight;
+    if (activeSeaShip) {
+      if (isKeyDown("ArrowLeft", "arrowleft")) shipSteer -= 1;
+      if (isKeyDown("ArrowRight", "arrowright")) shipSteer += 1;
+    }
+    const seaStep = seaSystem.step(
+      dt,
+      t,
+      activeSeaShip
+        ? { throttle: inFwd, steer: Math.max(-1, Math.min(1, shipSteer)), boost: sprint }
+        : null,
+    );
+
+    const viewerFocusX = fp.active ? fp.x : cam.tx;
+    const viewerFocusZ = fp.active ? fp.z : cam.tz;
+    marketSystem.step(dt, t, viewerFocusX, viewerFocusZ);
+    sportsSystem.step(dt, t, {
+      active: fp.active && !interiorSystem.isInside() && !activeSeaShip && !sportsSystem.isBattingCricket(),
+      x: fp.x,
+      z: fp.z,
+      speed: fp.horizSpeed,
+    });
+    if (localSpeechBubble) {
+      localSpeechBubble.userData?.step?.(dt);
+      if (fp.active && localSpeechBubble.visible) {
+        localSpeechBubble.visible = false;
+      }
+    }
+
     const reportFpCameraChange = (txVal, tzVal) => {
       const azDeltaFromHome = wrapPi(fp.yaw - HOME_AZ);
       if (
@@ -6719,11 +7360,13 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     // 3. Update active camera (Walk / Ride / Interior / Seated / Aerial) & local embodied character
     if (fp.active) {
       const turnRate = 1.95;
-      if (isKeyDown("ArrowLeft", "arrowleft")) {
-        fp.goalYaw += turnRate * dt;
-      }
-      if (isKeyDown("ArrowRight", "arrowright")) {
-        fp.goalYaw -= turnRate * dt;
+      if (!activeSeaShip) {
+        if (isKeyDown("ArrowLeft", "arrowleft")) {
+          fp.goalYaw += turnRate * dt;
+        }
+        if (isKeyDown("ArrowRight", "arrowright")) {
+          fp.goalYaw -= turnRate * dt;
+        }
       }
       if (isKeyDown("PageUp", "pageup")) {
         fp.goalPitch = Math.min(FP_MAX_PITCH, fp.goalPitch + 1.15 * dt);
@@ -6742,7 +7385,66 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
         hopOffCurrentVehicle();
       }
 
-      if (rPose) {
+      if (seaStep.activeShipPose) {
+        const sPose = seaStep.activeShipPose;
+        if (seaStep.deltaShipYaw) {
+          fp.yaw += seaStep.deltaShipYaw;
+          fp.goalYaw += seaStep.deltaShipYaw;
+        }
+        fp.yaw += (fp.goalYaw - fp.yaw) * lookDamp;
+        fp.pitch += (fp.goalPitch - fp.pitch) * lookDamp;
+
+        const prevX = fp.x;
+        const prevZ = fp.z;
+        fp.x = sPose.x;
+        fp.z = sPose.z;
+        fp.feetY = sPose.y;
+        fp.y = sPose.eyeY;
+        fp.vx = (fp.x - prevX) / Math.max(0.001, dt);
+        fp.vz = (fp.z - prevZ) / Math.max(0.001, dt);
+        fp.jumpY = 0;
+        fp.jumpVy = 0;
+        fp.horizSpeed = Math.abs(sPose.speed);
+        fp.sprinting = false;
+        fp.swimming = false;
+        fp.wading = false;
+
+        fpCamera.position.set(sPose.eyeX, sPose.eyeY, sPose.eyeZ);
+        fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
+        fpCamera.updateMatrixWorld();
+
+        sun.intensity = 2.25;
+        hemi.intensity = 1.12;
+        skyDome.visible = true;
+        skyDome.position.set(sPose.x, 0, sPose.z);
+        oceanMesh.position.set(sPose.x, SEA_WATER_Y, sPose.z);
+        grassUniforms.uFocusXZ.value.set(sPose.x, sPose.z);
+        grassUniforms.uHorizonRange.value.set(110, 290);
+        updateTexelSnappedSun(
+          sPose.x - Math.sin(sPose.yaw) * 18,
+          sPose.z - Math.cos(sPose.yaw) * 18,
+        );
+        reportFpCameraChange(sPose.x, sPose.z);
+
+        localAvatarRig.root.visible = !ogMode;
+        localAvatarRig.root.position.set(sPose.x, sPose.y, sPose.z);
+        localAvatarRig.applyPose({
+          dt,
+          t,
+          yaw: sPose.yaw,
+          pitch: fp.pitch,
+          speed: 0,
+          anim: "sail",
+          jumpY: 0,
+          waveTimer,
+          isFirstPerson: true,
+        });
+
+        const shipSync = seaSystem.getActiveShipSyncPayload();
+        if (shipSync) {
+          callbacks.onLocalShipUpdate?.(shipSync, false);
+        }
+      } else if (rPose) {
         if (rPose.deltaYaw) {
           fp.yaw += rPose.deltaYaw;
           fp.goalYaw += rPose.deltaYaw;
@@ -6985,7 +7687,22 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
         fp.yaw += (fp.goalYaw - fp.yaw) * lookDamp;
         fp.pitch += (fp.goalPitch - fp.pitch) * lookDamp;
 
-        const maxSpeed = sprint ? 9.6 : 5.8;
+        const prePierY = seaSystem.getPierSurfaceHeight(fp.x, fp.z);
+        const preDepth = prePierY !== null ? 0 : seaSystem.getWaterDepth(fp.x, fp.z);
+        const isSwimmingNow = prePierY === null && preDepth >= SWIM_DEPTH_THRESHOLD;
+        const isWadingNow = prePierY === null && !isSwimmingNow && preDepth >= WADE_DEPTH_THRESHOLD;
+
+        const maxSpeed = isSwimmingNow
+          ? sprint
+            ? 6.4
+            : 4.3
+          : isWadingNow
+            ? sprint
+              ? 7.2
+              : 4.6
+            : sprint
+              ? 9.6
+              : 5.8;
         const fwdX = -Math.sin(fp.yaw);
         const fwdZ = -Math.cos(fp.yaw);
         const rightX = Math.cos(fp.yaw);
@@ -7002,19 +7719,26 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
           wishVz = (fwdZ * nf + rightZ * nr) * maxSpeed;
         }
 
-        const velDamp = 1 - Math.exp(-dt * 14);
+        const velDamp = 1 - Math.exp(-dt * (isSwimmingNow ? 6.8 : 14));
         fp.vx += (wishVx - fp.vx) * velDamp;
         fp.vz += (wishVz - fp.vz) * velDamp;
 
         const prevX = fp.x;
         const prevZ = fp.z;
-        const [rx, rz] = resolveWalkPosition(fp.x + fp.vx * dt, fp.z + fp.vz * dt, fp.feetY);
-        fp.x = rx;
-        fp.z = rz;
+        if (sportsSystem.isBattingCricket() && activeCricketStance) {
+          fp.vx = 0;
+          fp.vz = 0;
+          fp.x = activeCricketStance.x;
+          fp.z = activeCricketStance.z;
+        } else {
+          const [rx, rz] = resolveWalkPosition(fp.x + fp.vx * dt, fp.z + fp.vz * dt, fp.feetY);
+          fp.x = rx;
+          fp.z = rz;
+        }
 
         if (fp.jumpY > 0 || fp.jumpVy > 0) {
           fp.jumpY += fp.jumpVy * dt;
-          fp.jumpVy -= 15.5 * dt;
+          fp.jumpVy -= (isSwimmingNow ? 12.5 : 15.5) * dt;
           if (fp.jumpY <= 0) {
             fp.jumpY = 0;
             fp.jumpVy = 0;
@@ -7029,24 +7753,55 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
 
         const horizSpeed = Math.hypot(fp.x - prevX, fp.z - prevZ) / Math.max(0.001, dt);
         fp.horizSpeed = horizSpeed;
-        fp.sprinting = sprint && horizSpeed > 6.4;
+
+        const postPierY = seaSystem.getPierSurfaceHeight(fp.x, fp.z);
+        const postDepth = postPierY !== null ? 0 : seaSystem.getWaterDepth(fp.x, fp.z);
+        const wasSwimming = fp.swimming;
+        fp.swimming = postPierY === null && postDepth >= SWIM_DEPTH_THRESHOLD;
+        fp.wading = postPierY === null && !fp.swimming && postDepth >= WADE_DEPTH_THRESHOLD;
+        fp.sprinting = !fp.swimming && sprint && horizSpeed > 6.4;
+
+        if (fp.swimming && !wasSwimming) {
+          seaSystem.spawnRipple(fp.x, fp.z, 0.5, 2.5, 1.4, 0.78);
+        }
+
+        if (fp.swimming || (fp.wading && horizSpeed > 0.35)) {
+          fp.swimRippleTimer -= dt;
+          if (fp.swimRippleTimer <= 0) {
+            fp.swimRippleTimer = horizSpeed > 0.5 ? 0.34 : 0.85;
+            seaSystem.spawnRipple(
+              fp.x,
+              fp.z,
+              fp.swimming ? 0.36 : 0.24,
+              fp.swimming ? 1.75 : 1.1,
+              1.3,
+              fp.swimming ? 0.54 : 0.38,
+            );
+          }
+        }
 
         const bobBlend = prefersReducedMotion || fp.jumpY > 0.02 ? 0 : Math.min(1, horizSpeed / 4.8);
         if (bobBlend > 0.02) {
-          fp.bobPhase += dt * (7.2 + horizSpeed * 0.52);
+          fp.bobPhase += dt * (fp.swimming ? 5.2 + horizSpeed * 0.45 : 7.2 + horizSpeed * 0.52);
         }
-        const bobY = Math.sin(fp.bobPhase * 2) * 0.036 * bobBlend;
-        const swayX = Math.cos(fp.bobPhase) * 0.016 * bobBlend;
+        const bobY = fp.swimming
+          ? Math.sin(t * 2.6) * 0.038 + Math.sin(fp.bobPhase * 2) * 0.025 * bobBlend
+          : Math.sin(fp.bobPhase * 2) * 0.036 * bobBlend;
+        const swayX = Math.cos(fp.bobPhase) * (fp.swimming ? 0.022 : 0.016) * bobBlend;
 
-        const targetSurfaceY = getWalkSurfaceHeight(fp.x, fp.z, fp.feetY);
+        const seaSurfaceY = seaSystem.getSeaSurfaceY(fp.x, fp.z, t);
+        const targetSurfaceY = fp.swimming
+          ? seaSurfaceY - 0.92
+          : getWalkSurfaceHeight(fp.x, fp.z, fp.feetY);
         if (!Number.isFinite(fp.walkSurfaceY)) {
           fp.walkSurfaceY = targetSurfaceY;
         } else {
-          fp.walkSurfaceY += (targetSurfaceY - fp.walkSurfaceY) * (1 - Math.exp(-dt * 22));
+          fp.walkSurfaceY += (targetSurfaceY - fp.walkSurfaceY) * (1 - Math.exp(-dt * (fp.swimming ? 12 : 22)));
         }
         const groundY = fp.walkSurfaceY;
         fp.feetY = groundY + fp.jumpY;
-        fp.y = groundY + FP_EYE_HEIGHT + settleLift + fp.jumpY + bobY;
+        const effEyeOffset = fp.swimming ? 1.54 : FP_EYE_HEIGHT;
+        fp.y = groundY + effEyeOffset + settleLift + fp.jumpY + bobY;
         fpCamera.position.set(fp.x + rightX * swayX, fp.y, fp.z + rightZ * swayX);
         fpCamera.rotation.set(fp.pitch, fp.yaw, 0);
         fpCamera.updateMatrixWorld();
@@ -7055,14 +7810,15 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
         hemi.intensity = 1.12;
         skyDome.visible = true;
         skyDome.position.set(fp.x, 0, fp.z);
-        oceanMesh.position.set(fp.x, -0.56, fp.z);
+        oceanMesh.position.set(fp.x, SEA_WATER_Y, fp.z);
         grassUniforms.uFocusXZ.value.set(fp.x, fp.z);
-        grassUniforms.uHorizonRange.value.set(96, 238);
+        grassUniforms.uHorizonRange.value.set(96, 250);
         updateTexelSnappedSun(fp.x + fwdX * 18, fp.z + fwdZ * 18);
         reportFpCameraChange(fp.x, fp.z);
 
-        const walkAnim =
-          fp.jumpY > 0.03
+        const walkAnim = fp.swimming
+          ? "swim"
+          : fp.jumpY > 0.03
             ? "jump"
             : fp.sprinting
               ? "run"
@@ -7371,10 +8127,16 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
       }
 
       if (!fp.active) {
-        const avatarGroundY = getIslandGroundHeight(fp.x, fp.z);
+        const avatarPierY = seaSystem.getPierSurfaceHeight(fp.x, fp.z);
+        const avatarSwimming =
+          avatarPierY === null && seaSystem.getWaterDepth(fp.x, fp.z) >= SWIM_DEPTH_THRESHOLD;
+        const avatarGroundY = avatarSwimming
+          ? seaSystem.getSeaSurfaceY(fp.x, fp.z, t) - 0.92
+          : getWalkSurfaceHeight(fp.x, fp.z, fp.feetY);
         fp.feetY = avatarGroundY;
         fp.horizSpeed = 0;
         fp.sprinting = false;
+        fp.swimming = avatarSwimming;
         localAvatarRig.root.visible = !ogMode;
         localAvatarRig.root.position.set(fp.x, avatarGroundY, fp.z);
         localAvatarRig.applyPose({
@@ -7383,12 +8145,33 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
           yaw: fp.yaw,
           pitch: 0,
           speed: 0,
-          anim: waveTimer > 0 ? "wave" : "idle",
+          anim: avatarSwimming ? "swim" : waveTimer > 0 ? "wave" : "idle",
           jumpY: 0,
           waveTimer,
           isFirstPerson: swoopHideHead,
         });
       }
+    }
+
+    // Notify subtle HUD state when actively sailing, swimming, batting cricket, or playing football in Walk mode
+    const activeShipForHud = fp.active ? seaSystem.getActiveShip() : null;
+    const activeFieldForHud =
+      fp.active && !activeShipForHud && !interiorSystem.isInside()
+        ? sportsSystem.getActiveFieldActivity(fp.x, fp.z)
+        : null;
+    const seaActivityInfo = activeShipForHud
+      ? { mode: "sailing", shipName: activeShipForHud.name }
+      : activeFieldForHud
+        ? activeFieldForHud
+        : fp.active && fp.swimming
+          ? { mode: "swimming", shipName: null }
+          : null;
+    const seaActivityKey = seaActivityInfo
+      ? `${seaActivityInfo.mode}|${seaActivityInfo.shipName || ""}|${seaActivityInfo.venueId || ""}|${seaActivityInfo.scoreText || ""}`
+      : "";
+    if (seaActivityKey !== lastSeaActivityKey) {
+      lastSeaActivityKey = seaActivityKey;
+      callbacks.onSeaActivityChange?.(seaActivityInfo);
     }
 
     // 4. Step remote multiplayer peers & contextual [E] interaction scanner
@@ -7398,7 +8181,7 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
         localRoomId: interiorSystem.getCurrentRoomId(),
         interiorOrigin: INTERIOR_ORIGIN,
         resolveRidePose: (rideId, seat) => interiorSystem.computePassengerPose(rideId, seat),
-        getGroundHeight: getIslandGroundHeight,
+        getGroundHeight: (gx, gz) => getWalkSurfaceHeight(gx, gz, 0),
       });
     }
 
@@ -7480,11 +8263,26 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     focusOn,
     setCameraPose,
     recenterCamera,
+    goToHarbor,
+    getPlacesCatalog,
+    goToPlace,
+    getAllTalkablePeople,
+    showPersonSpeechBubble,
+    showLocalSpeechBubble,
+    showPeerSpeechBubble,
+    getMarketCatalog: () => MARKET_CATALOG,
+    applyRemoteSportEvent: (ev) => sportsSystem.applyRemoteSportEvent(ev),
+    swingCricketBat: () => sportsSystem.swingCricketBat(),
+    kickNearestFootball: () => sportsSystem.kickNearestFootball(fp.x, fp.z, fp.yaw),
+    leaveCricket: leaveCurrentCricket,
     setDragMode,
     getDragMode,
     setJoystickInput,
     enterFirstPerson: () => setDragMode("walk"),
-    exitFirstPerson: () => setDragMode("pan"),
+    exitFirstPerson: () => {
+      if (sportsSystem.isBattingCricket()) leaveCurrentCricket();
+      setDragMode("pan");
+    },
     isFirstPerson: () => fp.active,
     releaseWalkPointerLock,
     setLocalAppearance,
@@ -7498,6 +8296,16 @@ export function createMeadowWorldEngine(canvas, callbacks = {}, options = {}) {
     triggerRemotePlayerEmote,
     removeRemotePlayer,
     getRemotePlayerCount,
+    applyRemoteShipUpdate: (ship) => seaSystem.applyRemoteShipState(ship),
+    syncRemoteShips: (list) => seaSystem.syncRemoteShips(list),
+    boardShipById,
+    disembarkCurrentShip,
+    getSeaState: () => ({
+      swimming: fp.swimming,
+      wading: fp.wading,
+      sailing: seaSystem.getActiveShip()?.name || null,
+      cricket: sportsSystem.isBattingCricket(),
+    }),
     triggerActiveInteraction,
     getActiveInteractionPrompt,
     enterBuildingById,

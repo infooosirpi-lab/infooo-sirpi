@@ -47,6 +47,19 @@ const camOrbitBtn = document.getElementById("cam-orbit-btn");
 const camWalkBtn = document.getElementById("cam-walk-btn");
 const recenterBtn = document.getElementById("recenter-btn");
 const recenterCompass = document.getElementById("recenter-compass");
+const placesBtn = document.getElementById("places-btn");
+const placesMenu = document.getElementById("places-menu");
+const talkBtn = document.getElementById("talk-btn");
+const talkUnreadDot = document.getElementById("talk-unread-dot");
+const talkPanel = document.getElementById("talk-panel");
+const talkTargetSelect = document.getElementById("talk-target-select");
+const talkSubtitle = document.getElementById("talk-subtitle");
+const talkMessagesEl = document.getElementById("talk-messages");
+const talkErrorEl = document.getElementById("talk-error");
+const talkForm = document.getElementById("talk-form");
+const talkInput = document.getElementById("talk-input");
+const talkSendBtn = document.getElementById("talk-send-btn");
+const talkCloseBtn = document.getElementById("talk-close-btn");
 const avatarBtn = document.getElementById("avatar-btn");
 const avatarSwatchDot = document.getElementById("avatar-swatch-dot");
 const onlinePill = document.getElementById("online-pill");
@@ -54,8 +67,12 @@ const onlineCountEl = document.getElementById("online-count");
 const interactPromptBtn = document.getElementById("interact-prompt");
 const interactKeyEl = document.getElementById("interact-key");
 const interactLabelEl = document.getElementById("interact-label");
+const sportActionBtn = document.getElementById("sport-action-btn");
+const sportActionLabel = document.getElementById("sport-action-label");
+const seaHudHint = document.getElementById("sea-hud-hint");
 const walkEscHintBtn = document.getElementById("walk-esc-hint");
 const avatarDialog = document.getElementById("avatar-dialog");
+const marketDialog = document.getElementById("market-dialog");
 
 const walkJoystick = document.getElementById("walk-joystick");
 const walkJoystickKnob = document.getElementById("walk-joystick-knob");
@@ -165,10 +182,61 @@ let engine = null;
 let characterBuilder = null;
 let mpClient = null;
 let activeInteractionPrompt = null;
+let lastSeaActivity = null;
 let lastAvatarDialogCloseMs = -1000;
 let currentCamMode = "pan";
 let sawTouchInput = false;
 let joyPointerId = null;
+
+function renderSeaHudHint(info) {
+  lastSeaActivity = info || null;
+  if (!seaHudHint) return;
+  if (!info || isOgCapture || currentCamMode !== "walk") {
+    seaHudHint.hidden = true;
+    if (sportActionBtn) sportActionBtn.hidden = true;
+    return;
+  }
+  const mobile = isMobileWalkViewport();
+  if (info.mode === "sailing") {
+    const label = info.shipName ? `Sailing ${info.shipName}` : "Sailing";
+    seaHudHint.textContent = mobile
+      ? `${label} · Steer with stick`
+      : `${label} · WASD steer · Shift boost · E leave`;
+    seaHudHint.hidden = false;
+    if (sportActionBtn) sportActionBtn.hidden = true;
+  } else if (info.mode === "cricket") {
+    const score = info.scoreText ? ` · ${info.scoreText}` : "";
+    seaHudHint.textContent = mobile
+      ? `${info.venueName}${score} · Tap Swing Bat`
+      : `${info.venueName}${score} · Space / Click swing bat · E leave`;
+    seaHudHint.hidden = false;
+    if (sportActionBtn) {
+      if (sportActionLabel) sportActionLabel.textContent = "Swing Bat";
+      sportActionBtn.dataset.action = "cricket_swing";
+      sportActionBtn.hidden = false;
+    }
+  } else if (info.mode === "football") {
+    const score = info.scoreText ? ` · ${info.scoreText}` : "";
+    seaHudHint.textContent = mobile
+      ? `${info.venueName}${score} · Run to dribble · Tap Kick`
+      : `${info.venueName}${score} · Walk into ball to dribble · Space / F kick`;
+    seaHudHint.hidden = false;
+    if (sportActionBtn) {
+      if (sportActionLabel) sportActionLabel.textContent = "Kick Ball";
+      sportActionBtn.dataset.action = "football_kick";
+      sportActionBtn.hidden = false;
+    }
+  } else if (info.mode === "swimming") {
+    seaHudHint.textContent = mobile
+      ? "Swimming · Move with stick"
+      : "Swimming · WASD swim · Shift fast · Space hop";
+    seaHudHint.hidden = false;
+    if (sportActionBtn) sportActionBtn.hidden = true;
+  } else {
+    seaHudHint.hidden = true;
+    if (sportActionBtn) sportActionBtn.hidden = true;
+  }
+}
 
 function syncAvatarSwatchDot(app) {
   if (!avatarSwatchDot || !app || typeof app !== "object") return;
@@ -243,6 +311,7 @@ function syncCameraModeUI(mode) {
   if (walkEscHintBtn) {
     walkEscHintBtn.hidden = isOgCapture || !isWalk || isMobileWalkViewport();
   }
+  renderSeaHudHint(isWalk ? lastSeaActivity : null);
 }
 
 const demoClickTimers = new WeakMap();
@@ -377,6 +446,30 @@ engine = createMeadowWorldEngine(
     onLocalEmote(kind) {
       mpClient?.sendEmote(kind);
     },
+    onLocalShipUpdate(shipState, force) {
+      mpClient?.sendShipUpdate?.(shipState, force);
+    },
+    onLocalSportEvent(ev) {
+      mpClient?.sendSportEvent?.(ev);
+    },
+    onCoinsEarned(amount) {
+      if (typeof amount === "number" && amount > 0) {
+        addIslandCoins(amount);
+      }
+    },
+    onOpenMarket(market) {
+      if (market && !isOgCapture) {
+        openMarketDialog(market);
+      }
+    },
+    onTalkToPerson(person) {
+      if (person && !isOgCapture) {
+        openTalkPanelForPerson(person);
+      }
+    },
+    onSeaActivityChange(info) {
+      renderSeaHudHint(info);
+    },
     onInteriorChange(roomInfo) {
       if (roomInfo) {
         document.body.dataset.inInterior = "1";
@@ -480,12 +573,619 @@ recenterBtn?.addEventListener("click", () => {
   engine.setDragMode("pan");
 });
 
+sportActionBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const act = sportActionBtn.dataset.action;
+  if (act === "cricket_swing") {
+    engine?.swingCricketBat?.();
+  } else if (act === "football_kick") {
+    engine?.kickNearestFootball?.();
+  }
+  sportActionBtn.blur();
+});
+
+// ── Wallet & Supermarket Shopping State ───────────────────────────────────
+const WALLET_STORAGE_KEY = "geminisland_wallet_v1";
+let walletState = (() => {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(WALLET_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.coins === "number") {
+        return { coins: Math.max(0, Math.round(parsed.coins)), bag: parsed.bag || {} };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { coins: 250, bag: {} };
+})();
+
+function saveWalletState() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(WALLET_STORAGE_KEY, JSON.stringify(walletState));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function addIslandCoins(amount) {
+  walletState.coins = Math.max(0, walletState.coins + Math.round(amount));
+  saveWalletState();
+  if (marketDialog?.open && activeMarket) {
+    renderMarketDialog();
+  }
+}
+
+let activeMarket = null;
+let activeMarketCat = "All";
+let marketBasket = {};
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderMarketDialog() {
+  if (!marketDialog || !activeMarket) return;
+  const catalog = engine?.getMarketCatalog?.() || [];
+  const categories = ["All", "Fruits", "Vegetables", "Bakery & Dairy", "Snacks & Drinks"];
+  const visibleItems =
+    activeMarketCat === "All" ? catalog : catalog.filter((item) => item.category === activeMarketCat);
+
+  const basketEntries = Object.entries(marketBasket)
+    .filter(([, qty]) => qty > 0)
+    .map(([id, qty]) => {
+      const item = catalog.find((c) => c.id === id);
+      return item ? { item, qty } : null;
+    })
+    .filter(Boolean);
+  const basketTotal = basketEntries.reduce((sum, e) => sum + e.item.price * e.qty, 0);
+
+  const bagEntries = Object.entries(walletState.bag || {})
+    .filter(([, qty]) => qty > 0)
+    .map(([id, qty]) => {
+      const item = catalog.find((c) => c.id === id);
+      return item ? { item, qty } : null;
+    })
+    .filter(Boolean);
+
+  marketDialog.innerHTML = `
+    <div class="mkt-shell">
+      <div class="mkt-header">
+        <div class="mkt-title-wrap">
+          <h2>${escapeHtml(activeMarket.name)}</h2>
+          <p>${escapeHtml(activeMarket.tagline || "Fresh island groceries")} · Clerk: ${escapeHtml(activeMarket.keeper?.name || "Shopkeeper")}</p>
+        </div>
+        <div class="mkt-header-actions">
+          <span class="mkt-coins-badge" title="Earn coins playing Football & Cricket">${walletState.coins} Coins</span>
+          <button type="button" class="cb-chip" data-mkt-action="talk-keeper">Talk to ${escapeHtml(activeMarket.keeper?.name || "Keeper")}</button>
+          <button type="button" class="icon-close-btn" data-mkt-action="close" aria-label="Close supermarket">&times;</button>
+        </div>
+      </div>
+      <div class="mkt-tabs" role="tablist" aria-label="Supermarket aisles">
+        ${categories
+          .map(
+            (cat) =>
+              `<button type="button" class="cb-chip ${activeMarketCat === cat ? "is-active" : ""}" data-mkt-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`,
+          )
+          .join("")}
+      </div>
+      <div class="mkt-body">
+        <div class="mkt-grid">
+          ${visibleItems
+            .map((item) => {
+              const qty = marketBasket[item.id] || 0;
+              return `
+                <div class="mkt-card">
+                  <div class="mkt-card-top">
+                    <span class="mkt-swatch" style="background:${escapeHtml(item.color)}28;border-color:${escapeHtml(item.color)}66;">${escapeHtml(item.icon || "🍎")}</span>
+                    <span class="mkt-price">${item.price} coins</span>
+                  </div>
+                  <div class="mkt-item-name">${escapeHtml(item.name)}</div>
+                  <div class="mkt-item-unit">${escapeHtml(item.unit)} · ${escapeHtml(item.category)}</div>
+                  <div class="mkt-qty-row">
+                    ${
+                      qty > 0
+                        ? `<button type="button" class="mkt-qty-btn" data-mkt-dec="${escapeHtml(item.id)}" aria-label="Remove one">−</button>
+                           <span>${qty}</span>
+                           <button type="button" class="mkt-qty-btn" data-mkt-inc="${escapeHtml(item.id)}" aria-label="Add one">+</button>`
+                        : `<button type="button" class="mkt-add-btn" data-mkt-inc="${escapeHtml(item.id)}">Add to Basket</button>`
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+        <aside class="mkt-sidebar">
+          <h3 class="mkt-side-title">Basket</h3>
+          <div class="mkt-basket-list">
+            ${
+              basketEntries.length
+                ? basketEntries
+                    .map(
+                      ({ item, qty }) =>
+                        `<div class="mkt-basket-row"><span>${qty}× ${escapeHtml(item.name)}</span><strong>${item.price * qty}</strong></div>`,
+                    )
+                    .join("")
+                : `<div class="mkt-empty-note">Pick fresh fruits, vegetables, bakery or snacks to add to your basket.</div>`
+            }
+          </div>
+          <div class="mkt-total-row">
+            <span>Total</span>
+            <span>${basketTotal} coins</span>
+          </div>
+          <button
+            type="button"
+            class="cb-btn cb-btn-primary"
+            data-mkt-action="checkout"
+            ${basketTotal === 0 || basketTotal > walletState.coins ? "disabled" : ""}
+          >
+            ${basketTotal > walletState.coins ? "Not enough coins" : "Buy Now"}
+          </button>
+          <h3 class="mkt-side-title" style="margin-top:8px;">My Shopping Bag (${bagEntries.reduce((s, e) => s + e.qty, 0)})</h3>
+          <div class="mkt-bag-list">
+            ${
+              bagEntries.length
+                ? bagEntries
+                    .slice(0, 12)
+                    .map(
+                      ({ item, qty }) =>
+                        `<div class="mkt-basket-row"><span>${escapeHtml(item.icon || "•")} ${escapeHtml(item.name)}</span><span>×${qty}</span></div>`,
+                    )
+                    .join("")
+                : `<div class="mkt-empty-note">Your bag is empty.</div>`
+            }
+          </div>
+        </aside>
+      </div>
+    </div>
+  `;
+}
+
+function openMarketDialog(market) {
+  if (!marketDialog || !market) return;
+  activeMarket = market;
+  activeMarketCat = "All";
+  marketBasket = {};
+  closePlacesMenu();
+  hoverCard.hidden = true;
+  resetWalkJoystick();
+  engine?.releaseWalkPointerLock?.();
+  renderMarketDialog();
+  if (!marketDialog.open) {
+    marketDialog.showModal();
+  }
+}
+
+marketDialog?.addEventListener("click", (e) => {
+  const btn = e.target?.closest?.("button");
+  if (!btn) return;
+  const cat = btn.dataset.mktCat;
+  if (cat) {
+    activeMarketCat = cat;
+    renderMarketDialog();
+    return;
+  }
+  const incId = btn.dataset.mktInc;
+  if (incId) {
+    marketBasket[incId] = (marketBasket[incId] || 0) + 1;
+    renderMarketDialog();
+    return;
+  }
+  const decId = btn.dataset.mktDec;
+  if (decId) {
+    marketBasket[decId] = Math.max(0, (marketBasket[decId] || 0) - 1);
+    if (marketBasket[decId] === 0) delete marketBasket[decId];
+    renderMarketDialog();
+    return;
+  }
+  const action = btn.dataset.mktAction;
+  if (action === "close") {
+    marketDialog.close();
+  } else if (action === "talk-keeper" && activeMarket?.keeper) {
+    const keeper = {
+      id: activeMarket.keeper.id,
+      name: activeMarket.keeper.name,
+      role: activeMarket.keeper.role,
+      location: activeMarket.name,
+      isPlayer: false,
+    };
+    marketDialog.close();
+    openTalkPanelForPerson(keeper);
+  } else if (action === "checkout") {
+    const catalog = engine?.getMarketCatalog?.() || [];
+    let total = 0;
+    const boughtNames = [];
+    for (const [id, qty] of Object.entries(marketBasket)) {
+      const item = catalog.find((c) => c.id === id);
+      if (item && qty > 0) {
+        total += item.price * qty;
+        boughtNames.push(`${qty} ${item.name}`);
+      }
+    }
+    if (total > 0 && total <= walletState.coins) {
+      walletState.coins -= total;
+      for (const [id, qty] of Object.entries(marketBasket)) {
+        if (qty > 0) {
+          walletState.bag[id] = (walletState.bag[id] || 0) + qty;
+        }
+      }
+      marketBasket = {};
+      saveWalletState();
+      renderMarketDialog();
+      const keeperName = activeMarket?.keeper?.name || "Shopkeeper";
+      const summary = boughtNames.slice(0, 2).join(" & ");
+      engine?.showPersonSpeechBubble?.(
+        activeMarket?.keeper?.id,
+        `Thanks for shopping! Enjoy your ${summary}!`,
+        7.0,
+      );
+      showToast(`Bought ${boughtNames.join(", ")} from ${keeperName} (-${total} coins)`, 4500);
+    }
+  }
+});
+
+// ── Places Quick-Jump Menu ────────────────────────────────────────────────
+function closePlacesMenu() {
+  if (!placesMenu || !placesBtn) return;
+  placesMenu.hidden = true;
+  placesBtn.setAttribute("aria-expanded", "false");
+}
+
+function renderPlacesMenu() {
+  if (!placesMenu) return;
+  const places = engine?.getPlacesCatalog?.() || [];
+  const grouped = new Map();
+  for (const p of places) {
+    const cat = p.category || "Places";
+    if (!grouped.has(cat)) grouped.set(cat, []);
+    grouped.get(cat).push(p);
+  }
+  const parts = [];
+  for (const [cat, items] of grouped.entries()) {
+    parts.push(`<div class="places-group-title">${escapeHtml(cat)}</div>`);
+    for (const item of items) {
+      parts.push(
+        `<button type="button" class="places-item" role="menuitem" data-place-id="${escapeHtml(item.id)}"><span>${escapeHtml(item.name)}</span></button>`,
+      );
+    }
+  }
+  placesMenu.innerHTML = parts.join("");
+}
+
+placesBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!placesMenu) return;
+  const opening = placesMenu.hidden;
+  if (opening) {
+    renderPlacesMenu();
+    placesMenu.hidden = false;
+    placesBtn.setAttribute("aria-expanded", "true");
+  } else {
+    closePlacesMenu();
+  }
+  placesBtn.blur();
+});
+
+placesMenu?.addEventListener("click", (e) => {
+  const item = e.target?.closest?.("[data-place-id]");
+  if (!item) return;
+  const placeId = item.dataset.placeId;
+  closePlacesMenu();
+  hoverCard.hidden = true;
+  if (uiState === "picking" || uiState === "composing") {
+    hideError();
+    chosenSpot = null;
+    uiState = "idle";
+    syncDockUI();
+  }
+  engine?.goToPlace?.(placeId);
+  showToast(`Arrived at ${item.textContent.trim()}`, 2600);
+});
+
+document.addEventListener("click", (e) => {
+  if (placesMenu && !placesMenu.hidden && !placesMenu.contains(e.target) && e.target !== placesBtn) {
+    closePlacesMenu();
+  }
+});
+
+// ── Universal "Everyone Can Speak to Anyone" Talk System ─────────────────
+let activeTalkTargetId = "everyone";
+let activeTalkPeopleMap = new Map();
+const talkThreads = new Map(); // targetId -> [{ mine, senderName, text, ts }]
+let talkPending = false;
+
+function getTalkThread(targetId) {
+  const key = targetId || "everyone";
+  if (!talkThreads.has(key)) talkThreads.set(key, []);
+  return talkThreads.get(key);
+}
+
+function appendTalkMessage(targetId, msg) {
+  const thread = getTalkThread(targetId);
+  thread.push(msg);
+  if (thread.length > 40) thread.splice(0, thread.length - 40);
+  if (talkPanel && !talkPanel.hidden && activeTalkTargetId === targetId) {
+    renderTalkMessages();
+  } else if (!msg.mine && talkUnreadDot) {
+    talkUnreadDot.hidden = false;
+  }
+}
+
+function refreshTalkTargetOptions(preferredTargetId = activeTalkTargetId) {
+  if (!talkTargetSelect) return;
+  const people = engine?.getAllTalkablePeople?.() || [];
+  activeTalkPeopleMap = new Map();
+  for (const p of people) {
+    activeTalkPeopleMap.set(p.id, p);
+  }
+
+  const players = people.filter((p) => p.isPlayer);
+  const keepers = people.filter((p) => p.kind === "shopkeeper");
+  const athletes = people.filter((p) => p.kind === "footballer" || p.kind === "cricketer");
+  const seaFolks = people.filter((p) => !p.isPlayer && !p.kind);
+  const villagers = people.filter((p) => p.kind === "villager");
+
+  const optGroup = (label, list) =>
+    list.length
+      ? `<optgroup label="${escapeHtml(label)}">${list
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} — ${escapeHtml(p.location || p.role)} (${p.distance}m)</option>`,
+          )
+          .join("")}</optgroup>`
+      : "";
+
+  talkTargetSelect.innerHTML = [
+    `<option value="everyone">Everyone on Island (Live Chat)</option>`,
+    optGroup("Online Players", players),
+    optGroup("Supermarket Shopkeepers", keepers),
+    optGroup("Football & Cricket Players", athletes),
+    optGroup("Swimmers & Sea Captains", seaFolks),
+    optGroup("Island Villagers", villagers.slice(0, 14)),
+  ].join("");
+
+  if (preferredTargetId === "everyone" || activeTalkPeopleMap.has(preferredTargetId)) {
+    activeTalkTargetId = preferredTargetId;
+  } else {
+    activeTalkTargetId = "everyone";
+  }
+  talkTargetSelect.value = activeTalkTargetId;
+  updateTalkSubtitle();
+}
+
+function updateTalkSubtitle() {
+  if (!talkSubtitle) return;
+  if (activeTalkTargetId === "everyone") {
+    talkSubtitle.textContent = "Live island chat — everyone online sees your message & speech bubble";
+    return;
+  }
+  const person = activeTalkPeopleMap.get(activeTalkTargetId);
+  if (!person) {
+    talkSubtitle.textContent = "Say anything to anyone on the island";
+    return;
+  }
+  if (person.isPlayer) {
+    talkSubtitle.textContent = `Direct live message to online player ${person.name}`;
+  } else {
+    talkSubtitle.textContent = `${person.role} · ${person.location || "GeminIsland"} — ask about anything!`;
+  }
+}
+
+function renderTalkMessages() {
+  if (!talkMessagesEl) return;
+  const thread = getTalkThread(activeTalkTargetId);
+  if (!thread.length) {
+    const person = activeTalkPeopleMap.get(activeTalkTargetId);
+    const hint =
+      activeTalkTargetId === "everyone"
+        ? "Say hi to everyone on GeminIsland — or pick any islander above to talk about anything!"
+        : `Start a conversation with ${person?.name || "this islander"} about literally anything.`;
+    talkMessagesEl.innerHTML = `<div class="talk-empty">${escapeHtml(hint)}</div>`;
+    return;
+  }
+  talkMessagesEl.innerHTML = thread
+    .map(
+      (m) => `
+        <div class="talk-msg ${m.mine ? "is-mine" : "is-theirs"}">
+          <div class="talk-msg-meta">${escapeHtml(m.senderName)}</div>
+          <div>${escapeHtml(m.text)}</div>
+        </div>
+      `,
+    )
+    .join("");
+  talkMessagesEl.scrollTop = talkMessagesEl.scrollHeight;
+}
+
+function setTalkError(msg) {
+  if (!talkErrorEl) return;
+  if (!msg) {
+    talkErrorEl.hidden = true;
+    talkErrorEl.textContent = "";
+  } else {
+    talkErrorEl.textContent = msg;
+    talkErrorEl.hidden = false;
+  }
+}
+
+function openTalkPanel(targetId = activeTalkTargetId, personOverride = null) {
+  if (!talkPanel || isOgCapture) return;
+  closePlacesMenu();
+  if (personOverride && personOverride.id) {
+    activeTalkPeopleMap.set(personOverride.id, personOverride);
+  }
+  refreshTalkTargetOptions(targetId);
+  if (personOverride && personOverride.id && !activeTalkPeopleMap.has(personOverride.id)) {
+    activeTalkPeopleMap.set(personOverride.id, personOverride);
+    const opt = document.createElement("option");
+    opt.value = personOverride.id;
+    opt.textContent = `${personOverride.name} — ${personOverride.location || personOverride.role}`;
+    talkTargetSelect?.appendChild(opt);
+    activeTalkTargetId = personOverride.id;
+    if (talkTargetSelect) talkTargetSelect.value = personOverride.id;
+    updateTalkSubtitle();
+  }
+  talkPanel.hidden = false;
+  talkBtn?.setAttribute("aria-expanded", "true");
+  if (talkUnreadDot) talkUnreadDot.hidden = true;
+  setTalkError("");
+  renderTalkMessages();
+  engine?.releaseWalkPointerLock?.();
+  if (window.innerWidth > 640) {
+    talkInput?.focus({ preventScroll: true });
+  }
+}
+
+function openTalkPanelForPerson(person) {
+  if (!person) return;
+  openTalkPanel(person.id, person);
+}
+
+function closeTalkPanel() {
+  if (!talkPanel) return;
+  talkPanel.hidden = true;
+  talkBtn?.setAttribute("aria-expanded", "false");
+  setTalkError("");
+}
+
+talkBtn?.addEventListener("click", () => {
+  if (talkPanel?.hidden) {
+    openTalkPanel(activeTalkTargetId);
+  } else {
+    closeTalkPanel();
+  }
+  talkBtn.blur();
+});
+
+talkCloseBtn?.addEventListener("click", () => {
+  closeTalkPanel();
+});
+
+talkTargetSelect?.addEventListener("change", () => {
+  activeTalkTargetId = talkTargetSelect.value || "everyone";
+  setTalkError("");
+  updateTalkSubtitle();
+  renderTalkMessages();
+  talkInput?.focus({ preventScroll: true });
+});
+
+talkForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (talkPending || !talkInput) return;
+  const text = talkInput.value.trim();
+  if (!text) return;
+  setTalkError("");
+
+  const myName = engine?.getLocalAppearance?.()?.name || "You";
+  const targetId = activeTalkTargetId;
+  const targetPerson = targetId === "everyone" ? null : activeTalkPeopleMap.get(targetId) || null;
+
+  talkInput.value = "";
+  engine?.showLocalSpeechBubble?.(text, 7.5);
+
+  // Case 1: Live chat to Everyone or another online human player
+  if (targetId === "everyone" || targetPerson?.isPlayer) {
+    appendTalkMessage(targetId, {
+      mine: true,
+      senderName: targetPerson ? `${myName} → ${targetPerson.name}` : myName,
+      text,
+      ts: Date.now(),
+    });
+    mpClient?.sendChat?.(text, {
+      targetId: targetPerson ? targetPerson.peerId : null,
+      targetName: targetPerson ? targetPerson.name : null,
+    });
+    return;
+  }
+
+  // Case 2: Talking to any Island Person (shopkeeper, footballer, cricketer, swimmer, captain, villager)
+  const history = getTalkThread(targetId)
+    .slice(-8)
+    .map((m) => ({ role: m.mine ? "user" : "model", text: m.text }));
+
+  appendTalkMessage(targetId, {
+    mine: true,
+    senderName: myName,
+    text,
+    ts: Date.now(),
+  });
+
+  talkPending = true;
+  if (talkSendBtn) {
+    talkSendBtn.disabled = true;
+    talkSendBtn.textContent = "…";
+  }
+
+  try {
+    const res = await fetch("/api/talk", {
+      method: "POST",
+      headers: buildVisitorHeaders({
+        "content-type": "application/json",
+        "x-meadow-client": "1",
+      }),
+      body: JSON.stringify({
+        personId: targetPerson?.id || targetId,
+        personName: targetPerson?.name || "Islander",
+        personRole: targetPerson?.role || "Island resident",
+        personLocation: targetPerson?.location || "GeminIsland",
+        message: text,
+        history,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.reply) {
+      throw new Error(data.error || `Conversation failed (${res.status})`);
+    }
+    appendTalkMessage(targetId, {
+      mine: false,
+      senderName: targetPerson?.name || "Islander",
+      text: data.reply,
+      ts: Date.now(),
+    });
+    engine?.showPersonSpeechBubble?.(targetPerson?.id || targetId, data.reply, 8.5);
+  } catch (err) {
+    setTalkError(err instanceof Error ? err.message : "Could not reach islander right now.");
+  } finally {
+    talkPending = false;
+    if (talkSendBtn) {
+      talkSendBtn.disabled = false;
+      talkSendBtn.textContent = "Send";
+    }
+  }
+});
+
+// Press 'T' anywhere (when not typing in a field or modal) to open Talk quickly
+window.addEventListener("keydown", (e) => {
+  if (isOgCapture) return;
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (!e.repeat && (e.code === "KeyT" || String(e.key || "").toLowerCase() === "t")) {
+    e.preventDefault();
+    if (talkPanel?.hidden) {
+      openTalkPanel(activeTalkTargetId);
+    } else {
+      talkInput?.focus();
+    }
+  } else if (e.key === "Escape" && talkPanel && !talkPanel.hidden) {
+    closeTalkPanel();
+  }
+});
+
 window.addEventListener(
   "pointerdown",
   (e) => {
     if (e.pointerType === "touch" && !sawTouchInput) {
       sawTouchInput = true;
       syncWalkJoystickVisibility();
+      renderSeaHudHint(lastSeaActivity);
     }
   },
   { passive: true },
@@ -496,6 +1196,7 @@ window.addEventListener("resize", () => {
   if (walkEscHintBtn) {
     walkEscHintBtn.hidden = isOgCapture || currentCamMode !== "walk" || isMobileWalkViewport();
   }
+  renderSeaHudHint(lastSeaActivity);
 });
 
 window.addEventListener("blur", () => {
@@ -1083,6 +1784,25 @@ if (!isOgCapture) {
     onWorldMessage: handleWorldMessage,
     onWelcome(msg) {
       engine?.syncMultiplayerWelcome?.(msg?.players || []);
+      if (Array.isArray(msg?.ships)) {
+        engine?.syncRemoteShips?.(msg.ships);
+      }
+      if (Array.isArray(msg?.recentChat)) {
+        const myId = mpClient?.getSelfId?.();
+        const existing = getTalkThread("everyone");
+        if (existing.length === 0) {
+          for (const cm of msg.recentChat) {
+            if (!cm || !cm.text) continue;
+            appendTalkMessage("everyone", {
+              mine: Boolean(myId && cm.fromId === myId),
+              senderName: cm.targetName ? `${cm.fromName} → ${cm.targetName}` : cm.fromName || "Visitor",
+              text: cm.text,
+              ts: cm.ts || Date.now(),
+            });
+          }
+          if (talkUnreadDot) talkUnreadDot.hidden = true;
+        }
+      }
       if (typeof msg?.onlineCount === "number") {
         updateOnlinePill(msg.onlineCount);
       }
@@ -1101,6 +1821,36 @@ if (!isOgCapture) {
     },
     onPeerEmote(emoteMsg) {
       engine?.triggerRemotePlayerEmote?.(emoteMsg);
+    },
+    onShipUpdate(shipState) {
+      engine?.applyRemoteShipUpdate?.(shipState);
+    },
+    onChatMessage(chatMsg) {
+      if (!chatMsg || !chatMsg.text) return;
+      const myId = mpClient?.getSelfId?.();
+      if (myId && chatMsg.fromId === myId) return;
+      engine?.showPeerSpeechBubble?.(chatMsg.fromId, chatMsg.text, 8.0);
+      const label = chatMsg.targetName
+        ? `${chatMsg.fromName} → ${chatMsg.targetName}`
+        : chatMsg.fromName || "Player";
+      appendTalkMessage("everyone", {
+        mine: false,
+        senderName: label,
+        text: chatMsg.text,
+        ts: chatMsg.ts || Date.now(),
+      });
+      if (chatMsg.targetId && myId && chatMsg.targetId === myId) {
+        appendTalkMessage(`player:${chatMsg.fromId}`, {
+          mine: false,
+          senderName: chatMsg.fromName || "Player",
+          text: chatMsg.text,
+          ts: chatMsg.ts || Date.now(),
+        });
+        showToast(`${chatMsg.fromName}: "${chatMsg.text.slice(0, 64)}"`, 4200);
+      }
+    },
+    onSportEvent(ev) {
+      engine?.applyRemoteSportEvent?.(ev);
     },
     onPeerLeave(id, msg) {
       engine?.removeRemotePlayer?.(id);
